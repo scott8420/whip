@@ -1,4 +1,6 @@
 #pragma once
+#include "model/Format.hpp"
+
 #include <string>
 
 // Lsblk -- run `lsblk -J -b -o <model::kLsblkColumns> [device]` and return
@@ -13,5 +15,9 @@
 namespace whip {
 
 std::string run_lsblk(const std::string& device, std::string& error);
+
+// s004a: what the running kernel can mount -- page size, /proc/filesystems,
+// and the filesystem modules under /lib/modules/<release>/ (built in or not).
+model::KernelInfo read_kernel_info();
 
 }  // namespace whip

@@ -157,7 +157,7 @@ void DetailsPanel::show_drive(const model::Drive& d, const std::string& refuse_w
     if (refuse_why.empty()) {
         para("Format it: erase everything and start fresh with the format you pick. You'll "
              "see what is lost and what it becomes before anything happens.");
-        button("Format drive…", "format", true);
+        button("Format or split drive…", "format", true);
     } else {
         para("Formatting: " + refuse_why, "dim");
     }
@@ -196,6 +196,14 @@ void DetailsPanel::show_segment(const model::Drive& d, const model::Segment& s,
     }
     section("What you can do");
     bool any = false;
+    if (s.kind == model::SegKind::Free && refuse_why.empty()) {
+        if (const auto why = model::new_part_refuse(d, s, true); why.empty()) {
+            button("New partition here…", "new");
+            any = true;
+        } else {
+            para(why, "dim");
+        }
+    }
     if (s.vol && !model::mount_point(*s.vol).empty()) { button("Open in Files", "open"); any = true; }
     if (s.vol && !model::innermost(s.vol)->uuid.empty()) { button("Copy UUID", "copy-uuid"); any = true; }
     if (refuse_why.empty())
@@ -207,8 +215,12 @@ void DetailsPanel::show_segment(const model::Drive& d, const model::Segment& s,
             }
             any = true;
         }
+    if (refuse_why.empty() && s.kind == model::SegKind::Partition && s.vol) {
+        button("Delete partition…", "delete", true);
+        any = true;
+    }
     if (refuse_why.empty()) {
-        button("Format the whole drive…", "format", true);
+        button("Format or split the whole drive…", "format", true);
         any = true;
     }
     if (!any) para("Nothing yet: resizing and new partitions come with the partition editor.", "dim");

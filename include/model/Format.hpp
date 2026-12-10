@@ -59,6 +59,19 @@ const FormatChoice* find_choice(std::string_view id);
 // (XFS needs 300 MB, Btrfs 114 MB). `allow_loop`: a loop device counts as removable
 // (Whip's test bench, WHIP_SHOW_LOOP=1).
 std::string refuse(const Drive& d, bool allow_loop = false);
+// What the running kernel can mount (s004a: Scott's F2FS partition was
+// made fine but Fedora Asahi can't mount it). Gathered by the UI side
+// (sysconf, /proc/filesystems, /lib/modules/<release>/), judged here.
+struct KernelInfo {
+    long page_size = 4096;                 // sysconf(_SC_PAGESIZE): 16384 on Apple Silicon (Asahi)
+    std::vector<std::string> loaded;       // /proc/filesystems names
+    std::vector<std::string> modules;      // fs module names available (modules.builtin + kernel/fs/*)
+    bool modules_known = false;            // false: don't judge by modules
+};
+std::vector<std::string> parse_proc_filesystems(std::string_view text);
+// Why this kernel can't mount this format, in plain words, or "".
+std::string kernel_blocker(const FormatChoice& c, const KernelInfo& k);
+
 // Whether this format fits this drive ("" = it does, else why not).
 std::string too_small(const Drive& d, const FormatChoice& c);
 
@@ -68,23 +81,74 @@ std::string too_small(const Drive& d, const FormatChoice& c);
 // without splitting a UTF-8 character. Leading / trailing blanks go.
 std::string clean_label(const FormatChoice& c, std::string_view label);
 
+// s004 (Scott: split a stick into several partitions): a plan is a table
+// and a list of partitions, laid out from 1 MiB in order. One partition of
+// size 0 ("the rest") is the s002 format.
+struct PartSpec {
+    std::string   fs;          // a FormatChoice id
+    std::string   label;       // as typed; make_split_plan cleans it
+    std::uint64_t size = 0;    // bytes; 0 = the rest of the drive (last row only)
+};
+
+struct PlannedPart {
+    std::string   fs;
+    std::string   label;       // cleaned for its filesystem
+    std::uint64_t offset = 0;  // bytes from the drive's start, MiB-aligned
+    std::uint64_t size = 0;    // bytes, MiB-aligned; 0 in UDisks terms = "as big as fits"
+    bool          rest = false;
+};
+
 struct FormatPlan {
     std::string drive_path;   // "/dev/sdb"
     std::string drive_name;   // "sdb"
-    std::string fs;           // a FormatChoice id
-    std::string label;        // cleaned
+    std::string fs;           // the first partition's FormatChoice id (one-partition words)
+    std::string label;        // the first partition's label, cleaned
     std::uint64_t size = 0;   // the drive's size
+    std::string table = "dos";          // "dos" (MBR) or "gpt"
+    std::vector<PlannedPart> parts;     // in disk order
 };
 
 FormatPlan make_plan(const Drive& d, const FormatChoice& c, std::string_view label);
 
+// The most partitions the split editor offers (MBR holds 4 without tricks;
+// GPT holds 128, but a stick with more than 8 is a mistake waiting).
+inline constexpr int kMaxSplitParts = 8;
+// Room the partitions can use: the drive less 1 MiB in front (alignment, the
+// table) and, for GPT, 1 MiB at the end (its backup copy).
+std::uint64_t usable_bytes(const Drive& d, std::string_view table);
+// The table to suggest for this many partitions: MBR up to 4 (every camera,
+// TV and old PC reads it), GPT above (Windows 10+, macOS and Linux read it).
+std::string suggest_table(std::size_t parts);
+
+FormatPlan make_split_plan(const Drive& d, std::string_view table, const std::vector<PartSpec>& specs);
+// What is wrong with the plan, as (row, words); row -1 = the plan as a whole.
+// Empty = ready.
+std::vector<std::pair<int, std::string>> split_problems(const Drive& d, const FormatPlan& p);
+// The GPT partition type for a format: Microsoft basic data for the formats
+// Windows and macOS read, Linux filesystem for the rest.
+std::string gpt_type(const FormatChoice& c);
+
 // What will be lost, one line per partition (or the whole-disk filesystem):
 // "sdb1 -- STICK, exFAT, 1.0 GB used". Empty for an empty drive.
 std::vector<std::string> erases(const Drive& d);
+// One erases() line for one partition: "sdb2 -- Photos, exFAT, 3.1 GB used".
+std::string erase_line(const Volume& v);
 
-// The drive as it will be after the plan runs: an MBR table and one
-// partition from 1 MiB to the end, the chosen filesystem and label. For the
-// before / after maps.
+// ── one partition at a time (s004) ────────────────────────────────────────
+// Why a new partition can't go in this free space, or "": the drive must be
+// one Whip may change (refuse()), have a table, have room in it (MBR: 4),
+// and the space must hold at least 16 MiB.
+std::string new_part_refuse(const Drive& d, const Segment& free, bool allow_loop = false);
+// The partition a spec makes in that free space: offset rounded up to MiB;
+// size 0 = all of it.
+PlannedPart plan_new_part(const Drive& d, const Segment& free, const PartSpec& spec);
+// What is wrong with it ("" = fine).
+std::string new_part_problem(const Drive& d, const Segment& free, const PlannedPart& pp);
+// Why this partition can't be deleted, or "".
+std::string delete_refuse(const Drive& d, const Segment& s, bool allow_loop = false);
+
+// The drive as it will be after the plan runs: the table and every planned
+// partition with its filesystem and label. For the before / after maps.
 Drive preview(const Drive& d, const FormatPlan& p);
 
 // The steps, in words, in the order UDisks.cpp runs them (shown while it runs).

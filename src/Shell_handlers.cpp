@@ -6,6 +6,7 @@
 #include "ShortcutsDialog.hpp"
 #include "FormatDialog.hpp"
 #include "UDisks.hpp"
+#include "Lsblk.hpp"
 #include "model/Format.hpp"
 #include "model/Look.hpp"
 #include "model/Busy.hpp"
@@ -114,9 +115,18 @@ void Shell::on_drives_menu(DrivesPage::Target t, Gtk::Widget& at, double x, doub
         fold->append("Unfold all drives", "part.unfold-all");
         m_part_model->append_section(fold);
     }
+    // One partition at a time (s004): delete one, or make one in free space.
+    if (s) {
+        auto ed = Gio::Menu::create();
+        if (model::delete_refuse(*d, *s, m_drives.show_loops()).empty())
+            ed->append("Delete partition\u2026", "part.delete");
+        if (s->kind == model::SegKind::Free && model::new_part_refuse(*d, *s, m_drives.show_loops()).empty())
+            ed->append("New partition here\u2026", "part.new");
+        if (ed->get_n_items() > 0) m_part_model->append_section(ed);
+    }
     if (model::refuse(*d, m_drives.show_loops()).empty()) {
         auto fmt = Gio::Menu::create();
-        fmt->append("Format drive\u2026", "part.format");
+        fmt->append("Format or split drive\u2026", "part.format");
         m_part_model->append_section(fmt);
     }
     if (m_part_model->get_n_items() == 0) {
@@ -166,6 +176,70 @@ void Shell::on_drives_action(const std::string& a, DrivesPage::Target t) {  // h
     else if (a == "mount")     on_mount();
     else if (a == "unmount")   on_unmount(false);
     else if (a == "force-unmount") on_unmount(true);
+    else if (a == "delete")    on_delete_part();
+    else if (a == "new")       on_new_part();
+}
+
+// ── one partition at a time (s004) ─────────────────────────────────────────
+
+void Shell::on_delete_part() {  // handler
+    const model::Drive* d = m_drives.drive(m_menu_target.drive);
+    const model::Segment* s = m_drives.segment(m_menu_target);
+    if (!d || !s || !model::delete_refuse(*d, *s, m_drives.show_loops()).empty()) return;
+    const std::string name = s->vol->name;
+    const std::string drive_path = d->dev.path;
+    auto a = Gtk::AlertDialog::create("Delete " + name + "?");
+    a->set_detail("This erases " + model::erase_line(*s->vol) + ".\n\nThe space becomes free; the other "
+                  "partitions stay as they are. It can't be undone: the files on it are gone.");
+    a->set_buttons({"Cancel", "Delete"});
+    a->set_cancel_button(0);
+    a->set_default_button(0);
+    a->choose(*this, [this, a, name, drive_path](Glib::RefPtr<Gio::AsyncResult>& r) {
+        try { if (a->choose_finish(r) != 1) return; } catch (const Glib::Error&) { return; }
+        // What is mounted on it NOW (the desktop may have mounted it since).
+        std::vector<std::string> mounted;
+        std::string error;
+        auto fresh = model::parse_lsblk(run_lsblk(drive_path, error), &error);
+        for (const auto& fd : fresh) {
+            std::function<void(const model::Volume&, bool)> walk = [&](const model::Volume& v, bool in) {
+                const bool here = in || v.name == name;
+                for (const auto& c : v.children) walk(c, here);
+                if (here && !v.mounts.empty()) mounted.push_back(v.name);
+            };
+            walk(fd.dev, false);
+        }
+        if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+        m_udisks->delete_partition(name, mounted, [this, name, n = mounted.size()](std::string err, int failed) {
+            if (!err.empty()) {
+                if (failed >= 0 && std::size_t(failed) < n) unmount_failed(name, err);
+                else {
+                    auto b = Gtk::AlertDialog::create("Couldn't delete " + name);
+                    b->set_detail(err);
+                    b->show(*this);
+                }
+            }
+            queue_read_drives();
+        });
+    });
+}
+
+void Shell::on_new_part() {  // handler
+    const model::Drive* d = m_drives.drive(m_menu_target.drive);
+    const model::Segment* s = m_drives.segment(m_menu_target);
+    if (!d || !s || !model::new_part_refuse(*d, *s, m_drives.show_loops()).empty()) return;
+    m_newpart = std::make_unique<NewPartDialog>(*this, m_theme, *d, *s);
+    m_newpart->signal_create().connect([this, name = d->dev.name, table = d->pttype](model::PlannedPart pp) {
+        if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+        m_udisks->create_partition(name, table, pp, [this](std::string err, int) {
+            if (!err.empty()) {
+                auto b = Gtk::AlertDialog::create("Couldn't make the partition");
+                b->set_detail(err);
+                b->show(*this);
+            }
+            queue_read_drives();
+        });
+    });
+    m_newpart->present();
 }
 
 // ── mount / unmount (s003c) ────────────────────────────────────────────────

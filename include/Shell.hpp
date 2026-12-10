@@ -5,6 +5,7 @@
 #include "ColoursPage.hpp"
 #include "DrivesPage.hpp"
 #include "ProbePage.hpp"
+#include "NewPartDialog.hpp"
 
 #include <gtkmm/applicationwindow.h>
 #include <gtkmm/cssprovider.h>
@@ -79,6 +80,8 @@ private:
     void on_mount();                             // category: handler: mount the menu's partition (UDisks2)
     void on_unmount(bool force);                 // category: handler: unmount it; force asks first
     void unmount_failed(const std::string& block, const std::string& error);  // category: handler: who holds it + Force
+    void on_delete_part();                       // category: handler: delete the menu's partition (asks first)
+    void on_new_part();                          // category: handler: a partition in the menu's free space
     void on_probe();                             // category: handler: probe USB storage + read the kernel log
     void on_probe_menu(int i, Gtk::Widget& at, double x, double y);  // category: handler
     void on_probe_copy(int i);                   // category: handler: one stick's report (-1: all) to the clipboard
@@ -153,6 +156,7 @@ private:
 
     std::unique_ptr<UDisks>          m_udisks;   // the one door for changes (built on first use)
     std::unique_ptr<FormatDialog>    m_format;   // per use: a fresh one per drive
+    std::unique_ptr<NewPartDialog>   m_newpart;  // per use
     sigc::connection                 m_reread;   // the pending debounced re-read
     sigc::connection                 m_probe_timer;  // only while the probe page shows
     std::string                      m_probe_sig;    // what was plugged in at the last probe

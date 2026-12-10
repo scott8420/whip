@@ -241,7 +241,9 @@ std::vector<std::string> segment_notes(const Drive& d, const Segment& s) {
     if (s.kind == SegKind::Free) {
         n.push_back("Space no partition uses. A new partition could go here.");
         if (d.partitions().empty() && d.dev.fstype.empty())
-            n.push_back("The whole drive is empty: no partition table, no filesystem.");
+            n.push_back(d.pttype.empty() ? "The whole drive is empty: no partition table, no filesystem."
+                                         : "The drive has a partition table (" + table_label(d.pttype) +
+                                               ") but no partitions yet.");
         return n;
     }
     const Volume* v = s.vol;

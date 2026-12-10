@@ -87,6 +87,7 @@ add_executable(whip
     src/ColoursPage.cpp
     src/DetailsPanel.cpp
     src/FormatDialog.cpp
+    src/NewPartDialog.cpp
     # The one door for changing a disk: UDisks2 on the system bus.
     src/UDisks.cpp
     src/Lsblk.cpp

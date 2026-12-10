@@ -118,11 +118,45 @@ void UDisks::unmount(const std::string& block, bool force, JobDone done) {
     run(calls, 0, [](int) {}, std::move(done));
 }
 
+void UDisks::delete_partition(const std::string& block, const std::vector<std::string>& mounted, JobDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, 0); return; }
+    auto calls = std::make_shared<std::vector<Call>>();
+    for (const auto& b : mounted)
+        calls->push_back({model::udisks_block_path(b), "org.freedesktop.UDisks2.Filesystem", "Unmount",
+                          tuple({m(VMap{})})});
+    calls->push_back({model::udisks_block_path(block), "org.freedesktop.UDisks2.Partition", "Delete",
+                      tuple({m(VMap{{"tear-down", b(true)}})})});
+    if (auto lg = log::get(log::Area::Io)) lg->info("delete partition {} ({} call(s))", block, calls->size());
+    run(calls, 0, [](int) {}, std::move(done));
+}
+
+void UDisks::create_partition(const std::string& drive_block, const std::string& table,
+                              const model::PlannedPart& pp, JobDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, 0); return; }
+    const model::FormatChoice* c = model::find_choice(pp.fs);
+    if (!c) { done("Unknown format \"" + pp.fs + "\".", 0); return; }
+    const bool gpt = table == "gpt";
+    VMap fopts{{"label", s(pp.label)}};
+    if (c->mbr_type == "0x83") fopts["take-ownership"] = b(true);
+    VMap popts;
+    if (!gpt) popts["partition-type"] = s("primary");
+    auto calls = std::make_shared<std::vector<Call>>();
+    calls->push_back({model::udisks_block_path(drive_block), "org.freedesktop.UDisks2.PartitionTable",
+                      "CreatePartitionAndFormat",
+                      tuple({t(pp.offset), t(pp.rest ? 0 : pp.size), s(gpt ? model::gpt_type(*c) : c->mbr_type),
+                             s(gpt ? pp.label : ""), m(popts), s(c->id), m(fopts)})});
+    if (auto lg = log::get(log::Area::Io))
+        lg->info("new partition on {}: {} at {} ({} bytes{})", drive_block, c->id, pp.offset, pp.size,
+                 pp.rest ? ", the rest" : "");
+    run(calls, 0, [](int) {}, std::move(done));
+}
+
 void UDisks::format_drive(const model::Drive& d, const model::FormatPlan& plan,
                           StepBegun begun, JobDone done, bool force) {
     if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, 0); return; }
-    const model::FormatChoice* c = model::find_choice(plan.fs);
-    if (!c) { done("Unknown format \"" + plan.fs + "\".", 0); return; }
+    if (plan.parts.empty()) { done("Nothing to make.", 0); return; }
+    for (const auto& pp : plan.parts)
+        if (!model::find_choice(pp.fs)) { done("Unknown format \"" + pp.fs + "\".", 0); return; }
 
     auto calls = std::make_shared<std::vector<Call>>();
     // 1. Unmount what is mounted, deepest first (model::mounted_volumes).
@@ -133,21 +167,30 @@ void UDisks::format_drive(const model::Drive& d, const model::FormatPlan& plan,
         calls->push_back({model::udisks_block_path(name), "org.freedesktop.UDisks2.Filesystem",
                           "Unmount", tuple({m(uo)})});
     }
-    // 2. A new MBR table. tear-down: lock LUKS / deactivate LVM on the way.
+    // 2. A new table (MBR "dos" or "gpt"). tear-down: lock LUKS / deactivate LVM on the way.
     const std::string drive = model::udisks_block_path(plan.drive_name);
     calls->push_back({drive, "org.freedesktop.UDisks2.Block", "Format",
-                      tuple({s("dos"), m(VMap{{"tear-down", b(true)}})})});
-    // 3. One partition from 1 MiB to the end, formatted. Linux formats are
-    //    handed to the user (take-ownership) so a stick is writable without sudo.
-    VMap fopts{{"label", s(plan.label)}};
-    if (c->mbr_type == "0x83") fopts["take-ownership"] = b(true);
-    calls->push_back({drive, "org.freedesktop.UDisks2.PartitionTable", "CreatePartitionAndFormat",
-                      tuple({t(1024ull * 1024ull), t(0), s(c->mbr_type), s(""), m(VMap{}),
-                             s(c->id), m(fopts)})});
+                      tuple({s(plan.table), m(VMap{{"tear-down", b(true)}})})});
+    // 3. Each partition at its offset, formatted. size 0 = as big as fits
+    //    (the last row, "the rest"). Linux formats are handed to the user
+    //    (take-ownership) so a stick is writable without sudo. On GPT the
+    //    partition's own name is the label too.
+    for (const auto& pp : plan.parts) {
+        const model::FormatChoice* c = model::find_choice(pp.fs);
+        VMap fopts{{"label", s(pp.label)}};
+        if (c->mbr_type == "0x83") fopts["take-ownership"] = b(true);
+        const bool gpt = plan.table == "gpt";
+        VMap popts;
+        if (!gpt) popts["partition-type"] = s("primary");
+        calls->push_back({drive, "org.freedesktop.UDisks2.PartitionTable", "CreatePartitionAndFormat",
+                          tuple({t(pp.offset), t(pp.rest ? 0 : pp.size),
+                                 s(gpt ? model::gpt_type(*c) : c->mbr_type), s(gpt ? pp.label : ""),
+                                 m(popts), s(c->id), m(fopts)})});
+    }
 
     if (auto lg = log::get(log::Area::Io))
-        lg->info("format {}: {} as {} \"{}\" ({} call(s))", plan.drive_path, d.model, c->id,
-                 plan.label, calls->size());
+        lg->info("format {}: {} {} partition(s) on {} ({} call(s))", plan.drive_path, d.model,
+                 plan.parts.size(), plan.table, calls->size());
     run(calls, 0, std::move(begun), std::move(done));
 }
 

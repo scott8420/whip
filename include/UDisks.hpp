@@ -60,6 +60,12 @@ public:
     void mount(const std::string& block, MountDone done);
     void unmount(const std::string& block, bool force, JobDone done);
 
+    // s004: one partition at a time. `mounted`: block names to unmount
+    // first (read fresh by the caller). Delete tears down LUKS / LVM on it.
+    void delete_partition(const std::string& block, const std::vector<std::string>& mounted, JobDone done);
+    void create_partition(const std::string& drive_block, const std::string& table,
+                          const model::PlannedPart& pp, JobDone done);
+
 private:
     struct Call {
         std::string path, iface, method;

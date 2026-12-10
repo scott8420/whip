@@ -485,6 +485,109 @@ void test_format() {
     check("udisks: escaped name", model::udisks_block_path("dm-0") == "/org/freedesktop/UDisks2/block_devices/dm_2d0");
 }
 
+void test_split() {
+    model::Drive lexar;
+    lexar.dev.name = "sda"; lexar.dev.path = "/dev/sda"; lexar.dev.type = "disk";
+    lexar.dev.size = 61865984000ull; lexar.tran = "usb"; lexar.removable = true;
+    const std::uint64_t G = 1000ull * 1000ull * 1000ull;
+    check("split: suggest MBR up to 4", model::suggest_table(4) == "dos" && model::suggest_table(5) == "gpt");
+
+    // Scott's eight: 7 x 8 GB, then the rest.
+    std::vector<model::PartSpec> eight;
+    const char* fss[] = {"exfat", "vfat", "ntfs", "ext4", "btrfs", "xfs", "f2fs", "exfat"};
+    for (int i = 0; i < 8; ++i) eight.push_back({fss[i], "part " + std::to_string(i + 1), i < 7 ? 8 * G : 0});
+    auto p = model::make_split_plan(lexar, "gpt", eight);
+    check("split: eight on GPT is fine", model::split_problems(lexar, p).empty(),
+          model::split_problems(lexar, p).empty() ? "" : model::split_problems(lexar, p)[0].second);
+    check("split: first at 1 MiB", p.parts[0].offset == MiB);
+    bool aligned = true, touching = true;
+    for (std::size_t i = 0; i < p.parts.size(); ++i) {
+        aligned = aligned && p.parts[i].offset % MiB == 0 && p.parts[i].size % MiB == 0;
+        if (i) touching = touching && p.parts[i].offset == p.parts[i - 1].offset + p.parts[i - 1].size;
+    }
+    check("split: MiB-aligned, back to back", aligned && touching);
+    check("split: the rest ends 1 MiB before the end (GPT backup)",
+          p.parts[7].offset + p.parts[7].size == MiB + model::usable_bytes(lexar, "gpt") &&
+          lexar.dev.size - (p.parts[7].offset + p.parts[7].size) < 2 * MiB + MiB);
+    check("split: labels cleaned per format", p.parts[1].label == "PART 2", p.parts[1].label);
+    auto mbr = model::make_split_plan(lexar, "dos", eight);
+    const auto pm = model::split_problems(lexar, mbr);
+    check("split: eight on MBR refused", !pm.empty() && pm[0].first == -1 &&
+          pm[0].second.find("GPT") != std::string::npos);
+    auto big = model::make_split_plan(lexar, "gpt", {{"exfat", "", 40 * G}, {"exfat", "", 40 * G}});
+    const auto pb = model::split_problems(lexar, big);
+    check("split: too big says by how much", !pb.empty() && pb[0].first == 1 &&
+          pb[0].second.find("past the end") != std::string::npos, pb.empty() ? "" : pb[0].second);
+    auto xfs = model::make_split_plan(lexar, "dos", {{"xfs", "", 100 * MiB}, {"exfat", "", 0}});
+    const auto px = model::split_problems(lexar, xfs);
+    check("split: XFS too small", !px.empty() && px[0].first == 0 && px[0].second.find("XFS") == 0);
+    auto mid = model::make_split_plan(lexar, "dos", {{"exfat", "", 0}, {"ext4", "", G}});
+    check("split: the rest only last", !model::split_problems(lexar, mid).empty());
+    const auto prev = model::preview(lexar, p);
+    check("split: preview has eight parts on GPT", prev.pttype == "gpt" && prev.dev.children.size() == 8 &&
+          prev.dev.children[3].fstype == "ext4" && prev.dev.children[7].name == "sda8");
+    check("split: preview lays out without gaps", model::layout(prev).size() >= 8);
+    const auto words = model::steps(lexar, p);
+    check("split: steps name each partition", words.size() == 9 && words[0].find("GPT") != std::string::npos &&
+          words[4].find("Make partition 4: 8.0 GB, ext4") == 0, words.size() > 4 ? words[4] : "");
+    check("split: gpt types", model::gpt_type(*model::find_choice("ext4")).rfind("0fc63daf", 0) == 0 &&
+          model::gpt_type(*model::find_choice("exfat")).rfind("ebd0a0a2", 0) == 0);
+    // One at a time: the split stick, then a gap.
+    {
+        model::Drive st = prev;   // eight parts, GPT, full
+        const auto full = model::layout(st);
+        check("new part: no free space segment on a full drive",
+              std::none_of(full.begin(), full.end(),
+                           [](const model::Segment& g) { return g.kind == model::SegKind::Free; }));
+        model::Drive two = model::preview(lexar, model::make_split_plan(lexar, "dos",
+                                         {{"exfat", "", 10 * G}, {"exfat", "", 10 * G}}));
+        const auto segs = model::layout(two);
+        const model::Segment* gap = nullptr;
+        for (const auto& g : segs) if (g.kind == model::SegKind::Free) gap = &g;
+        check("new part: the gap after two", gap && gap->size > 40 * G);
+        if (gap) {
+            check("new part: allowed", model::new_part_refuse(two, *gap).empty(), model::new_part_refuse(two, *gap));
+            const auto pp = model::plan_new_part(two, *gap, {"ext4", "Linux", 0});
+            check("new part: fills the gap, aligned", pp.rest && pp.offset % MiB == 0 &&
+                  pp.offset >= gap->offset && pp.offset + pp.size <= gap->offset + gap->size);
+            const auto small = model::plan_new_part(two, *gap, {"xfs", "", 100 * MiB});
+            check("new part: XFS too small", model::new_part_problem(two, *gap, small).find("XFS") == 0);
+            model::Drive four = model::preview(lexar, model::make_split_plan(lexar, "dos",
+                {{"exfat", "", G}, {"exfat", "", G}, {"exfat", "", G}, {"exfat", "", G}}));
+            const model::Segment* g4 = nullptr;
+            const auto segs4 = model::layout(four);
+            for (const auto& g : segs4) if (g.kind == model::SegKind::Free) g4 = &g;
+            check("new part: MBR with four refuses a fifth", g4 && model::new_part_refuse(four, *g4).find("4") != std::string::npos);
+        }
+        const auto parts = model::layout(two);
+        check("delete: a partition may go", model::delete_refuse(two, parts[0]).empty());
+    }
+    // What the kernel can mount (s004a: F2FS on Fedora Asahi).
+    {
+        model::KernelInfo k;
+        k.loaded = model::parse_proc_filesystems("nodev\tsysfs\n\text4\n\tvfat\n\tbtrfs\n");
+        check("kernel: /proc/filesystems parsed", k.loaded.size() == 4 && k.loaded[1] == "ext4");
+        const auto* f2 = model::find_choice("f2fs");
+        check("kernel: f2fs fine on 4K pages (modules unknown)", model::kernel_blocker(*f2, k).empty());
+        k.page_size = 16384;
+        const auto w = model::kernel_blocker(*f2, k);
+        check("kernel: f2fs refused on 16K pages, says why", w.find("16 KB") != std::string::npos &&
+              w.find("Apple Silicon") != std::string::npos, w);
+        check("kernel: ext4 fine on 16K pages", model::kernel_blocker(*model::find_choice("ext4"), k).empty());
+        k.page_size = 4096;
+        k.modules_known = true;
+        k.modules = {"xfs"};
+        check("kernel: FAT32 is vfat, loaded", model::kernel_blocker(*model::find_choice("vfat"), k).empty());
+        check("kernel: xfs as a module", model::kernel_blocker(*model::find_choice("xfs"), k).empty());
+        check("kernel: exfat missing", !model::kernel_blocker(*model::find_choice("exfat"), k).empty());
+        check("kernel: ntfs never judged", model::kernel_blocker(*model::find_choice("ntfs"), k).empty());
+    }
+    // The one-partition format is the same thing with one "rest" row.
+    const auto one = model::make_plan(lexar, *model::find_choice("exfat"), "STICK");
+    check("split: make_plan = one rest row on MBR", one.parts.size() == 1 && one.parts[0].rest &&
+          one.table == "dos" && one.fs == "exfat" && one.label == "STICK");
+}
+
 void test_keys() {
     const auto c = model::find_accel_collisions();
     std::string all;
@@ -724,6 +827,7 @@ int main() {
     test_mac();
     test_format();
     test_keys();
+    test_split();
     test_probe();
     test_folds();
     test_busy();

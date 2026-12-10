@@ -4,7 +4,13 @@
 #include <glibmm/error.h>
 #include <glibmm/spawn.h>
 
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <vector>
+
+#include <sys/utsname.h>
+#include <unistd.h>
 
 namespace whip {
 
@@ -25,6 +31,37 @@ std::string run_lsblk(const std::string& device, std::string& error) {
         return {};
     }
     return out;
+}
+
+model::KernelInfo read_kernel_info() {
+    namespace fs = std::filesystem;
+    model::KernelInfo k;
+    k.page_size = ::sysconf(_SC_PAGESIZE);
+    {
+        std::ifstream f("/proc/filesystems");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        k.loaded = model::parse_proc_filesystems(ss.str());
+    }
+    utsname u{};
+    if (::uname(&u) != 0) return k;
+    const fs::path mods = fs::path("/lib/modules") / u.release;
+    std::error_code ec;
+    if (!fs::is_directory(mods, ec)) return k;
+    k.modules_known = true;
+    auto stem = [](std::string n) {
+        n = n.substr(n.rfind('/') + 1);
+        return n.substr(0, n.find(".ko"));
+    };
+    {
+        std::ifstream f(mods / "modules.builtin");
+        for (std::string line; std::getline(f, line);)
+            if (line.find("kernel/fs/") != std::string::npos) k.modules.push_back(stem(line));
+    }
+    for (auto it = fs::recursive_directory_iterator(mods / "kernel/fs", ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
+        if (it->path().string().find(".ko") != std::string::npos) k.modules.push_back(stem(it->path().string()));
+    return k;
 }
 
 }  // namespace whip

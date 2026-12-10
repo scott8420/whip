@@ -12,6 +12,7 @@
 #include <gtkmm/headerbar.h>
 #include <gtkmm/scrolledwindow.h>
 #include <gtkmm/spinner.h>
+#include <gtkmm/stringlist.h>
 
 #include <cstdlib>
 
@@ -68,7 +69,13 @@ FormatDialog::FormatDialog(Gtk::Window& parent, const model::Theme& theme, UDisk
     signal_close_request().connect([this] { return m_running; }, false);
 
     // Which formats this machine can make: UDisks2 knows which mkfs exist.
+    // And which it could open afterwards: the kernel decides (s004a).
+    const model::KernelInfo kernel = read_kernel_info();
     for (const auto& c : model::format_choices()) {
+        if (auto why = model::kernel_blocker(c, kernel); !why.empty()) {
+            m_unavailable[c.id] = why;
+            continue;
+        }
         if (auto why = model::too_small(m_before, c); !why.empty()) {
             m_unavailable[c.id] = why;
             continue;
@@ -104,7 +111,28 @@ void FormatDialog::build_choose() {
     now->set_can_target(false);
     page->append(*now);
 
-    page->append(*text("format.pick", "Pick a format", {"colour-group", "accent-text"}));
+    // One partition (s002) or several (s004).
+    auto* modes = Gtk::make_managed<W::Box>(W::unregistered, "format.modes", Gtk::Orientation::HORIZONTAL, 0);
+    modes->add_css_class("linked");
+    modes->set_margin_top(8);
+    m_mode_one = Gtk::make_managed<Gtk::ToggleButton>("One partition");
+    m_mode_split = Gtk::make_managed<Gtk::ToggleButton>("Split into partitions");
+    m_mode_split->set_group(*m_mode_one);
+    m_mode_one->set_active(true);
+    m_mode_one->signal_toggled().connect([this] { if (m_mode_one->get_active()) set_mode(false); });
+    m_mode_split->signal_toggled().connect([this] { if (m_mode_split->get_active()) set_mode(true); });
+    modes->append(*m_mode_one);
+    modes->append(*m_mode_split);
+    page->append(*modes);
+
+    m_one_box = vbox("format.one", 10);
+    page->append(*m_one_box);
+    m_split_box = vbox("format.split", 10);
+    m_split_box->set_visible(false);
+    page->append(*m_split_box);
+    build_split(*m_split_box);
+
+    m_one_box->append(*text("format.pick", "Pick a format", {"colour-group", "accent-text"}));
     Gtk::CheckButton* first = nullptr;
     for (const auto& c : model::format_choices()) {
         auto* radio = Gtk::make_managed<Gtk::CheckButton>();
@@ -132,23 +160,25 @@ void FormatDialog::build_choose() {
         });
         m_radios[c.id] = radio;
         m_avail[c.id] = avail;
-        page->append(*radio);
+        m_one_box->append(*radio);
     }
     if (auto it = m_radios.find(m_fs); it != m_radios.end()) it->second->set_active(true);
 
-    page->append(*text("format.label.h", "Name (label)", {"colour-group", "accent-text"}));
+    m_one_box->append(*text("format.label.h", "Name (label)", {"colour-group", "accent-text"}));
     m_label = Gtk::make_managed<Gtk::Entry>();
     m_label->set_name("format.label");
     m_label->set_placeholder_text("What the drive is called when you plug it in");
     m_label->signal_changed().connect([this] { update(); });
-    page->append(*m_label);
+    m_one_box->append(*m_label);
     m_label_note = text("format.label.note", "", {"dim"});
-    page->append(*m_label_note);
+    m_one_box->append(*m_label_note);
 
     page->append(*text("format.after", "After", {"colour-group", "accent-text"}));
     m_after_map = Gtk::make_managed<DiskMap>(m_theme);
     m_after_map->set_can_target(false);
     page->append(*m_after_map);
+    m_steps_preview = text("format.steps.preview", "", {"dim"});
+    page->append(*m_steps_preview);
 
     const auto lost = model::erases(m_before);
     page->append(*text("format.erase.h", "This erases", {"colour-group", "accent-text"}));
@@ -254,6 +284,67 @@ void FormatDialog::update() {
         for (const auto& c : model::format_choices())
             if (!m_unavailable.count(c.id)) { m_radios[c.id]->set_active(true); m_fs = c.id; break; }
 
+    if (m_split) {
+        if (m_building || !m_table) return;
+        const std::vector<std::string> tables{"dos", "gpt"};
+        if (m_table_auto) {
+            const std::string want = model::suggest_table(m_specs.size());
+            const guint idx = want == "gpt" ? 1 : 0;
+            if (m_table->get_selected() != idx) {
+                m_building = true;
+                m_table->set_selected(idx);
+                m_building = false;
+            }
+        }
+        const std::string table = tables[std::min<guint>(m_table->get_selected(), 1)];
+        m_plan = model::make_split_plan(m_before, table, m_specs);
+        auto problems = model::split_problems(m_before, m_plan);
+        for (int i = 0; i < int(m_specs.size()); ++i)
+            if (auto it = m_unavailable.find(m_specs[std::size_t(i)].fs); it != m_unavailable.end())
+                problems.push_back({i, it->second});
+        std::string whole;
+        for (int i = 0; i < int(m_rows.size()); ++i) {
+            std::string w;
+            for (const auto& [row, words] : problems)
+                if (row == i) w += (w.empty() ? "" : "  ") + words;
+            const auto& pp = m_plan.parts[std::size_t(i)];
+            if (w.empty()) {
+                const auto* pc = model::find_choice(pp.fs);
+                std::string ok = model::human_size(pp.size) + (pp.rest ? " (the rest)" : "");
+                if (pc && pp.label != m_specs[std::size_t(i)].label && !m_specs[std::size_t(i)].label.empty())
+                    ok += ", stored as \u201c" + pp.label + "\u201d";
+                m_rows[std::size_t(i)].problem->set_text(ok);
+                m_rows[std::size_t(i)].problem->remove_css_class("stop");
+                m_rows[std::size_t(i)].problem->add_css_class("dim");
+            } else {
+                m_rows[std::size_t(i)].problem->set_text(w);
+                m_rows[std::size_t(i)].problem->remove_css_class("dim");
+                m_rows[std::size_t(i)].problem->add_css_class("stop");
+            }
+        }
+        for (const auto& [row, words] : problems)
+            if (row < 0) whole += (whole.empty() ? "" : "  ") + words;
+        if (whole.empty()) {
+            std::uint64_t used = 0;
+            for (const auto& pp : m_plan.parts) used += pp.size;
+            const std::uint64_t room = model::usable_bytes(m_before, table);
+            whole = room > used ? model::human_size(room - used) + " left unused (tick \u201cthe rest\u201d on the last "
+                                  "partition to use it)"
+                                : "Every byte used.";
+            m_split_note->remove_css_class("stop");
+        } else {
+            m_split_note->add_css_class("stop");
+        }
+        m_split_note->set_text(whole);
+        m_add->set_sensitive(int(m_specs.size()) < model::kMaxSplitParts);
+        m_after = model::preview(m_before, m_plan);
+        if (m_after_map) m_after_map->set_drive(&m_after);
+        std::string steps;
+        for (const auto& w : model::steps(m_before, m_plan)) steps += (steps.empty() ? "" : "\n") + ("\u2022  " + w);
+        m_steps_preview->set_text(steps);
+        if (m_go) m_go->set_sensitive(m_sure && m_sure->get_active() && problems.empty());
+        return;
+    }
     const auto* c = model::find_choice(m_fs);
     if (!c || !m_label) return;
     const std::string raw = m_label->get_text();
@@ -269,7 +360,163 @@ void FormatDialog::update() {
 
     m_after = model::preview(m_before, m_plan);
     if (m_after_map) m_after_map->set_drive(&m_after);
+    if (m_steps_preview) m_steps_preview->set_text("");
     if (m_go) m_go->set_sensitive(m_sure && m_sure->get_active() && !m_unavailable.count(m_fs));
+}
+
+void FormatDialog::set_mode(bool split) {
+    m_split = split;
+    m_one_box->set_visible(!split);
+    m_split_box->set_visible(split);
+    m_go->set_label(split ? "Split and format" : "Format");
+    update();
+}
+
+namespace {
+constexpr double kGB = 1000.0 * 1000.0 * 1000.0;
+}
+
+void FormatDialog::build_split(Gtk::Box& into) {
+    into.append(*text("format.split.h", "Partitions", {"colour-group", "accent-text"}));
+    into.append(*text("format.split.help",
+        "Each partition is its own drive when you plug the stick in, with its own format and name. "
+        "Sizes are in GB; tick \u201cthe rest\u201d on the last one to give it whatever is left. "
+        "Macs and Windows PCs show every partition; some cameras and TVs only see the first.", {"dim"}));
+
+    auto* trow = Gtk::make_managed<W::Box>(W::unregistered, "format.split.table", Gtk::Orientation::HORIZONTAL, 10);
+    trow->append(*text("format.split.table.l", "Partition table"));
+    m_table = Gtk::make_managed<Gtk::DropDown>(
+        Gtk::StringList::create({"MBR (up to 4, reads everywhere)", "GPT (up to 8 here, Windows 10+, macOS, Linux)"}));
+    m_table->set_name("format.split.table.pick");
+    m_table->property_selected().signal_changed().connect([this] {
+        if (m_building) return;
+        m_table_auto = false;
+        update();
+    });
+    trow->append(*m_table);
+    into.append(*trow);
+
+    m_rows_box = vbox("format.split.rows", 8);
+    into.append(*m_rows_box);
+
+    m_add = Gtk::make_managed<W::Button>(W::unregistered, "format.split.add", "Add a partition");
+    m_add->add_css_class("ghost");
+    m_add->set_halign(Gtk::Align::START);
+    m_add->signal_clicked().connect([this] {
+        if (int(m_specs.size()) >= model::kMaxSplitParts) return;
+        // The old last row gives up "the rest" to a fixed size: an even share.
+        if (!m_specs.empty() && m_specs.back().size == 0) {
+            const std::uint64_t room = model::usable_bytes(m_before, "gpt");
+            std::uint64_t fixed = 0;
+            for (const auto& sp : m_specs) fixed += sp.size;
+            m_specs.back().size = std::max<std::uint64_t>((room - std::min(room, fixed)) / 2, 16ull << 20);
+        }
+        m_specs.push_back({"exfat", "", 0});
+        rebuild_rows();
+    });
+    into.append(*m_add);
+    m_split_note = text("format.split.note", "", {"dim"});
+    into.append(*m_split_note);
+
+    // Start with two halves, both exFAT.
+    const std::uint64_t half = model::usable_bytes(m_before, "dos") / 2;
+    m_specs = {{"exfat", "", half}, {"exfat", "", 0}};
+    rebuild_rows();
+}
+
+void FormatDialog::rebuild_rows() {
+    m_building = true;
+    while (auto* c = m_rows_box->get_first_child()) m_rows_box->remove(*c);
+    m_rows.clear();
+    const auto& choices = model::format_choices();
+    std::vector<Glib::ustring> titles;
+    for (const auto& c : choices) titles.push_back(c.title);
+    const double max_gb = double(m_before.dev.size) / kGB;
+
+    for (int i = 0; i < int(m_specs.size()); ++i) {
+        const std::string nm = "format.split.row" + std::to_string(i);
+        auto* card = vbox(nm, 4);
+        card->add_css_class("card");
+        auto* line = Gtk::make_managed<W::Box>(W::unregistered, nm + ".line", Gtk::Orientation::HORIZONTAL, 8);
+        auto* num = text(nm + ".n", std::to_string(i + 1), {"card-title"});
+        num->set_width_chars(2);
+        num->set_hexpand(false);
+        line->append(*num);
+
+        Row r;
+        r.size = Gtk::make_managed<Gtk::SpinButton>(Gtk::Adjustment::create(1, 0.016, std::max(0.02, max_gb), 0.1, 1.0), 1, 2);
+        r.size->set_name(nm + ".size");
+        r.size->set_value(m_specs[std::size_t(i)].size ? double(m_specs[std::size_t(i)].size) / kGB : 1.0);
+        r.size->set_width_chars(7);
+        r.size->signal_value_changed().connect([this, i] {
+            if (m_building) return;
+            m_specs[std::size_t(i)].size = std::uint64_t(m_rows[std::size_t(i)].size->get_value() * kGB);
+            update();
+        });
+        line->append(*r.size);
+        line->append(*text(nm + ".gb", "GB", {"dim"}));
+
+        const bool last = i + 1 == int(m_specs.size());
+        r.rest = Gtk::make_managed<Gtk::CheckButton>("the rest");
+        r.rest->set_name(nm + ".rest");
+        r.rest->set_visible(last);
+        r.rest->set_active(last && m_specs[std::size_t(i)].size == 0);
+        r.size->set_sensitive(!r.rest->get_active());
+        r.rest->signal_toggled().connect([this, i] {
+            if (m_building) return;
+            auto& row = m_rows[std::size_t(i)];
+            const bool on = row.rest->get_active();
+            row.size->set_sensitive(!on);
+            m_specs[std::size_t(i)].size = on ? 0 : std::uint64_t(row.size->get_value() * kGB);
+            update();
+        });
+        line->append(*r.rest);
+
+        r.fs = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create(titles));
+        r.fs->set_name(nm + ".fs");
+        for (guint k = 0; k < choices.size(); ++k)
+            if (choices[k].id == m_specs[std::size_t(i)].fs) r.fs->set_selected(k);
+        r.fs->property_selected().signal_changed().connect([this, i] {
+            if (m_building) return;
+            const auto& ch = model::format_choices();
+            const guint k = m_rows[std::size_t(i)].fs->get_selected();
+            if (k < ch.size()) m_specs[std::size_t(i)].fs = ch[k].id;
+            update();
+        });
+        line->append(*r.fs);
+
+        r.label = Gtk::make_managed<Gtk::Entry>();
+        r.label->set_name(nm + ".label");
+        r.label->set_placeholder_text("Name");
+        r.label->set_hexpand(true);
+        r.label->set_text(m_specs[std::size_t(i)].label);
+        r.label->signal_changed().connect([this, i] {
+            if (m_building) return;
+            m_specs[std::size_t(i)].label = m_rows[std::size_t(i)].label->get_text();
+            update();
+        });
+        line->append(*r.label);
+
+        auto* del = Gtk::make_managed<W::Button>(W::unregistered, nm + ".remove");
+        del->set_icon_name("list-remove-symbolic");
+        del->add_css_class("flat");
+        del->set_tooltip_text("Remove this partition");
+        del->set_sensitive(m_specs.size() > 1);
+        del->signal_clicked().connect([this, i] {
+            if (m_specs.size() <= 1) return;
+            m_specs.erase(m_specs.begin() + i);
+            rebuild_rows();
+        });
+        line->append(*del);
+        card->append(*line);
+
+        r.problem = text(nm + ".problem", "", {"dim"});
+        card->append(*r.problem);
+        m_rows_box->append(*card);
+        m_rows.push_back(r);
+    }
+    m_building = false;
+    update();
 }
 
 void FormatDialog::start(bool force) {
@@ -316,9 +563,20 @@ void FormatDialog::finish(const std::string& error, int failed) {
     const int unmounts = int(model::mounted_volumes(m_before).size());
     if (error.empty()) {
         m_result_title->set_text("Done");
-        m_result_body->set_text(model::drive_title(m_before) + " is now " + (c ? c->title : m_fs) +
-                                (m_plan.label.empty() ? std::string{} : ", named “" + m_plan.label + "”") +
-                                ". Open it in Files to start using it.");
+        if (m_plan.parts.size() > 1) {
+            std::string list;
+            for (const auto& pp : m_plan.parts) {
+                const auto* pc = model::find_choice(pp.fs);
+                list += "\n\u2022  " + model::human_size(pp.size) + " " + (pc ? pc->title : pp.fs) +
+                        (pp.label.empty() ? std::string{} : " \u201c" + pp.label + "\u201d");
+            }
+            m_result_body->set_text(model::drive_title(m_before) + " now has " + std::to_string(m_plan.parts.size()) +
+                                    " partitions:" + list + "\n\nEach shows up as its own drive in Files.");
+        } else {
+            m_result_body->set_text(model::drive_title(m_before) + " is now " + (c ? c->title : m_fs) +
+                                    (m_plan.label.empty() ? std::string{} : ", named \u201c" + m_plan.label + "\u201d") +
+                                    ". Open it in Files to start using it.");
+        }
         m_result_title->remove_css_class("stop");
         m_result_title->add_css_class("ok");
     } else if (failed >= 0 && failed < unmounts) {
@@ -335,8 +593,28 @@ void FormatDialog::finish(const std::string& error, int failed) {
         m_force->set_visible(true);
     } else {
         m_result_title->set_text("Formatting stopped");
-        std::string body = error + "\n\nThe drive may be half-formatted. Its data should be "
-                           "treated as gone; format it again to make it usable.";
+        // Which partitions were made before it stopped (s004a, Scott: six
+        // of seven were fine). The calls run: unmounts, the table, then one
+        // per partition.
+        const int first_part = unmounts + 1;
+        const int made = failed - first_part;   // partitions finished before the failing one
+        std::string body;
+        if (made >= 0 && failed >= first_part && std::size_t(made) < m_plan.parts.size()) {
+            const auto& bad = m_plan.parts[std::size_t(made)];
+            const auto* bc = model::find_choice(bad.fs);
+            body = "Partition " + std::to_string(made + 1) + " (" + model::human_size(bad.size) + " " +
+                   (bc ? bc->title : bad.fs) + ") failed:\n" + error + "\n\n";
+            if (made > 0)
+                body += (made == 1 ? std::string("Partition 1 was") : "Partitions 1 to " + std::to_string(made) + " were") +
+                        " made and are fine.\n";
+            body += "Partition " + std::to_string(made + 1) + " may exist but not be usable; right-click it on the "
+                    "Drives page to delete it, then make a new one in its space with another format.";
+            if (made + 1 < int(m_plan.parts.size()))
+                body += " The partitions after it weren't made: their space is free.";
+        } else {
+            body = error + "\n\nThe drive may be half-formatted. Its data should be "
+                   "treated as gone; format it again to make it usable.";
+        }
         // "Device or resource busy": something still holds the drive (often
         // what a force unmount left behind). Name it.
         if (error.find("busy") != std::string::npos)
