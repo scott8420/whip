@@ -1,0 +1,18 @@
+
+#
+# /etc/fstab
+# Created by anaconda on Tue Dec  9 21:04:11 2026
+#
+# Accessible filesystems, by reference, are maintained under '/dev/disk/'.
+# See man pages fstab(5), findfs(8), mount(8) and/or blkid(8) for more info.
+#
+# After editing this file, run 'systemctl daemon-reload' to update systemd
+# units generated from this file.
+#
+UUID=f3d0                                 /                       btrfs   subvol=root,compress=zstd:1,x-systemd.growfs 0 0
+UUID=b00t                                 /boot                   ext4    defaults        1 2
+UUID=5F66-17ED                            /boot/efi               vfat    umask=0077,shortname=winnt 0 2
+UUID=f3d0                                 /home                   btrfs   subvol=home,compress=zstd:1 0 0
+UUID=1234-ABCD                            /mnt/USB                vfat    defaults        0 0
+LABEL=Backup\040Disk                      /mnt/backup             ext4    defaults
+tmpfs                                     /tmp/ram                tmpfs   size=1G,mode=1777 0 0

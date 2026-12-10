@@ -1,3 +1,4 @@
+#include "model/Usage.hpp"
 #include "model/Theme.hpp"
 #include "model/Look.hpp"
 
@@ -61,6 +62,17 @@ std::vector<Role> build_roles() {
     out.push_back({"fs.iso",   G, "ISO image (a written stick)", must("#e879f9")});
     out.push_back({"fs.other", G, "Anything else",        must("#94a3b8")});
     out.push_back({"fs.free",  G, "Free space",           must("#3a3550")});
+
+    // s007: the usage map, one per model::Kind.
+    const char* U = "Usage map";
+    const std::pair<Kind, const char*> kinds[] = {
+        {Kind::Video, "#f472b6"},   {Kind::Image, "#38bdf8"},    {Kind::Audio, "#a78bfa"},
+        {Kind::Archive, "#fbbf24"}, {Kind::DiskImage, "#fb923c"}, {Kind::Document, "#4ade80"},
+        {Kind::Code, "#2dd4bf"},    {Kind::Program, "#f87171"},  {Kind::System, "#64748b"},
+        {Kind::Other, "#94a3b8"},
+    };
+    for (const auto& [k, hex] : kinds)
+        out.push_back({"usage." + std::string(kind_id(k)), U, std::string(kind_title(k)), must(hex)});
     return out;
 }
 

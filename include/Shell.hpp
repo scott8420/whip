@@ -7,6 +7,9 @@
 #include "ProbePage.hpp"
 #include "IsoPage.hpp"
 #include "HealthPage.hpp"
+#include "UsagePage.hpp"
+#include "FstabPage.hpp"
+#include "model/Fstab.hpp"
 #include "NewPartDialog.hpp"
 
 #include <gtkmm/applicationwindow.h>
@@ -30,6 +33,8 @@
 //   Handlers -- on_*: what a user action does.          src/Shell_handlers.cpp
 //   Helpers  -- sync / orchestration the others call.   src/Shell_helpers.cpp
 //   Glue     -- the ctor + build_ui().                  src/Shell.cpp
+//   Start-up -- (s008) the fstab page's handlers and helpers, together
+//               because they share one draft.          src/Shell_fstab.cpp
 //
 // Finding things
 // --------------
@@ -42,6 +47,8 @@
 //                                            + Shell_handlers.cpp (on_undo / on_redo)
 //   "What does Format do?"                -> FormatDialog.cpp + UDisks.cpp (format_drive)
 //                                            + model/Format.cpp (the plan, the checks)
+//   "What does Save on Start-up do?"      -> Shell_fstab.cpp (on_fstab_save) + UDisks.cpp
+//                                            (fstab_apply) + model/Fstab.cpp (changes)
 //   "Where are the details-panel words?"  -> model/Help.cpp (DetailsPanel only lays them out)
 //   "How does a page get its colours?"    -> Shell_handlers.cpp (on_nav: .page-<id>)
 //                                            + Shell_helpers.cpp (apply_theme)
@@ -50,6 +57,8 @@ namespace whip {
 
 class AboutWindow;
 class FormatDialog;
+class FstabDialog;
+class FstabSaveDialog;
 class ShortcutsDialog;
 class UDisks;
 
@@ -85,6 +94,7 @@ private:
     void on_delete_part();                       // category: handler: delete the menu's partition (asks first)
     void on_new_part();                          // category: handler: a partition in the menu's free space
     void on_write_iso(int drive);                // category: handler: the Write ISO page, this drive chosen
+    void on_usage();                             // category: handler: the menu's mounted partition on the Usage page
     void on_health();                            // category: handler: read every drive's health (UDisks2 / fixtures)
     void on_smartctl(const std::string& path);   // category: handler: pkexec smartctl -j -x, on a worker
     void on_health_menu(const std::string& path, Gtk::Widget& at, double x, double y);  // category: handler
@@ -102,6 +112,21 @@ private:
     void on_dump_registry();                     // category: handler
     void on_about();                             // category: handler: hide-on-close singleton
     void on_shortcuts();                         // category: handler: renders from model::shortcut_registry
+
+    // ── start-up (fstab) ───────────────────────────────────────────────────
+    void on_fstab_read(bool fresh);              // category: start-up: read /etc/fstab (fresh: forget the draft)
+    void on_fstab_add(const model::Volume* pick);  // category: start-up: the dialog, this volume chosen
+    void on_fstab_change(int id);                // category: start-up: the dialog on a line
+    void on_fstab_remove(int id);                // category: start-up: one undoable step
+    void on_fstab_restore(int id);               // category: start-up: a removed line back, before Save
+    void on_fstab_discard();                     // category: start-up: the draft back to the file, one step
+    void on_fstab_save();                        // category: start-up: preview + findmnt, then UDisks
+    void on_fstab_mount(int id);                 // category: start-up: Mount now (the saved line)
+    void on_fstab_menu(int id, Gtk::Widget& at, double x, double y);  // category: start-up
+    void on_fstab_for_volume();                  // category: start-up: the Drives menu's "Mount at start-up…"
+    void fstab_show();                           // category: start-up: the page from the draft + drives
+    std::vector<std::string> fstab_mounted() const;  // category: start-up: mount points in use now
+    int  fstab_entry_for(const model::Volume& v) const;  // category: start-up: the draft line naming v, or 0
 
     // ── helpers ────────────────────────────────────────────────────────────
     void read_drives();                          // category: helper: run lsblk, parse, show
@@ -145,6 +170,8 @@ private:
     ProbePage   m_probe;
     IsoPage     m_iso;      // s005: Write ISO
     HealthPage  m_health;   // s006: SMART
+    UsagePage   m_usage;    // s007: what fills a filesystem
+    FstabPage   m_fstab;    // s008: start-up mounts
     ColoursPage m_colours;
 
     // Right-click menus. Each popover is parented to m_body once and aimed
@@ -162,6 +189,21 @@ private:
     Glib::RefPtr<Gio::SimpleActionGroup> m_colour_actions;
     DrivesPage::Target                  m_menu_target;
     std::string                         m_colour_target;
+
+    // s008: the fstab draft (the store, then its own journal: Ctrl+Z on the
+    // Start-up page undoes a line, elsewhere a colour).
+    model::FstabDraft                  m_fstab_draft;
+    model::Journal<model::FstabDraft>  m_fstab_journal{m_fstab_draft};
+    std::string                        m_fstab_error;     // the file couldn't be read
+    std::string                        m_fstab_fixture;   // WHIP_FSTAB_FILE: read it, never save
+    bool                               m_fstab_read = false;
+    std::vector<model::Drive>          m_all_drives;      // the last reading, every device
+    Gtk::PopoverMenu                   m_fstab_menu;
+    Glib::RefPtr<Gio::Menu>            m_fstab_model;
+    Glib::RefPtr<Gio::SimpleActionGroup> m_fstab_actions;
+    int                                m_fstab_target = 0;
+    std::unique_ptr<FstabDialog>       m_fstab_edit;
+    std::unique_ptr<FstabSaveDialog>   m_fstab_save;
 
     Glib::RefPtr<Gio::Menu>         m_edit_menu;   // Undo / Redo, re-labelled live
     Glib::RefPtr<Gio::SimpleAction> m_act_undo, m_act_redo;

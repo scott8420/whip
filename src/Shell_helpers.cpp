@@ -62,7 +62,10 @@ void Shell::read_drives() {  // helper
                 lg->info("  {} -> hidden: {}", d.dev.path, why);
         }
     }
+    m_all_drives = drives;
+    if (m_fstab_read) fstab_show();   // plugged in / mounted, line by line
     m_iso.set_drives(drives, m_drives.show_loops());
+    m_usage.set_drives(drives);
     {   // s006: every shown drive's health, read again (cheap, no password)
         std::vector<model::Drive> keep;
         std::set<std::string> seen;   // one card per NVMe controller (namespaces share a record)
@@ -214,13 +217,17 @@ void Shell::apply_theme() {  // helper
         m_theme_css->load_from_data(model::theme_css(m_theme, pages));
     }
     m_drives.repaint_colours();
+    m_usage.repaint_colours();
     m_colours.refresh();
 }
 
 void Shell::update_undo_ui() {  // helper
-    if (m_act_undo) m_act_undo->set_enabled(m_journal.can_undo());
-    if (m_act_redo) m_act_redo->set_enabled(m_journal.can_redo());
-    const std::string u = m_journal.undo_label(), r = m_journal.redo_label();
+    // Two journals: the Start-up page's draft, and the colours (everywhere else).
+    const bool f = m_page == "fstab";
+    if (m_act_undo) m_act_undo->set_enabled(f ? m_fstab_journal.can_undo() : m_journal.can_undo());
+    if (m_act_redo) m_act_redo->set_enabled(f ? m_fstab_journal.can_redo() : m_journal.can_redo());
+    const std::string u = f ? m_fstab_journal.undo_label() : m_journal.undo_label();
+    const std::string r = f ? m_fstab_journal.redo_label() : m_journal.redo_label();
     if (m_edit_menu) {
         m_edit_menu->remove_all();
         m_edit_menu->append(u.empty() ? "Undo" : "Undo " + u, "win.undo");

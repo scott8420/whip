@@ -49,6 +49,18 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
   life used, written, temperature, bad sectors). Read through UDisks2 with
   no password; "Read with smartctl…" asks smartmontools (password) for a
   deeper look. The details panel shows each drive's verdict too.
+- **Usage** (Alt+5; Colours is now Alt+6): what fills a filesystem. Pick a
+  mount point and Scan; every folder is a rectangle as big as the space it
+  takes, coloured by what fills it (videos, pictures, programs...). Click a
+  folder to go in, Backspace to come out; the list beside names the biggest
+  items. Right-click: Open in Files, Copy path. Right-click a mounted
+  partition on the Drives page -> Show what fills it. Read-only.
+- **Start-up** (Alt+6; Colours is now Alt+7): /etc/fstab in plain words, one
+  card per line, with what could go wrong. Add a drive (or right-click a
+  partition -> Mount at start-up…), change or remove a line; every edit is a
+  Ctrl+Z step in a draft, and Save shows the changes and findmnt's check,
+  keeps a copy of the old file in `~/.config/whip/fstab-backups/`, and has
+  UDisks2 write the file (asks for your password).
 - **Fold** a drive card to one line with its arrow (or right-click -> Fold
   all drives); Whip remembers, per drive, in `~/.config/whip/view.json`.
 
@@ -61,6 +73,7 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
 | `WHIP_SHOW_LOOP=1 ./build/whip` | show loop devices and allow formatting them (a file posing as a USB stick) |
 | `WHIP_SYS_ROOT=/some/fake/sys ./build/whip` | the USB probe reads a fake sysfs tree instead of `/sys` |
 | `WHIP_KLOG_FILE=log.txt ./build/whip` | the USB probe reads this file as the kernel log |
+| `WHIP_FSTAB_FILE=tests/fixtures/fstab-asahi ./build/whip` | the Start-up page reads this file instead of `/etc/fstab` (Save is off) |
 | `WHIP_SMART_DIR=folder ./build/whip` | Health reads `folder/<name>.json` (saved `smartctl -j -x`) instead of asking the drives |
 | Ctrl+Shift+D | dump the widget registry to the log |
 

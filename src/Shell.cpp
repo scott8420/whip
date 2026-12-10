@@ -3,6 +3,7 @@
 #include "ShortcutsDialog.hpp"  // ditto
 #include "FormatDialog.hpp"     // ditto
 #include "UDisks.hpp"           // ditto
+#include "FstabDialog.hpp"      // ditto
 #include "Log.hpp"
 
 #include <cstdlib>
@@ -23,6 +24,7 @@ Shell::Shell()
       m_sidebar("shell.sidebar"),
       m_stack("shell.stack"),
       m_drives(m_theme),
+      m_usage(m_theme),
       m_iso([this]() -> UDisks& {
           if (!m_udisks) m_udisks = std::make_unique<UDisks>();
           return *m_udisks;
@@ -31,6 +33,7 @@ Shell::Shell()
     set_name("shell.window");
     // The one-door guard: a Theme write outside the journal is a stray.
     m_theme.set_door([this] { return m_journal.open(); });
+    m_fstab_draft.set_door([this] { return m_fstab_journal.open(); });
     // The test bench (docs/format.md): a loop device posing as a USB stick.
     if (const char* l = std::getenv("WHIP_SHOW_LOOP"); l && std::string(l) == "1")
         m_drives.set_show_loops(true);
@@ -42,6 +45,7 @@ Shell::~Shell() {
     if (m_part_menu.get_parent()) m_part_menu.unparent();
     if (m_colour_menu.get_parent()) m_colour_menu.unparent();
     if (m_health_menu.get_parent()) m_health_menu.unparent();
+    if (m_fstab_menu.get_parent()) m_fstab_menu.unparent();
 }
 
 // The ordered pass: load what persists, construct, bind, paint, read.
@@ -55,6 +59,7 @@ void Shell::build_ui() {
     apply_theme();     // helper
     on_nav("drives");
     read_drives();     // helper: the first reading
+    on_fstab_read(true);  // start-up: /etc/fstab, a fresh draft
     // s002a: a stick plugged in after Whip started never appeared (Scott:
     // "it doesn't see the thumb drive yet"). UDisks2 says when anything comes
     // or goes; re-read then.

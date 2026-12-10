@@ -99,6 +99,8 @@ void Shell::build_pages() {  // zone
     m_stack.add(m_probe, "probe", "USB probe");
     m_stack.add(m_iso, "iso", "Write ISO");
     m_stack.add(m_health, "health", "Health");
+    m_stack.add(m_usage, "usage", "Usage");
+    m_stack.add(m_fstab, "fstab", "Start-up");
     m_stack.add(m_colours, "colours", "Colours");
 
     m_drives.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_drives_menu));
@@ -107,10 +109,18 @@ void Shell::build_pages() {  // zone
     m_probe.signal_probe().connect(sigc::mem_fun(*this, &Shell::on_probe));
     m_probe.signal_copy_all().connect([this] { on_probe_copy(-1); });
     m_probe.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_probe_menu));
+    m_usage.signal_copy().connect(sigc::mem_fun(*this, &Shell::copy_text));
     m_health.signal_read_again().connect(sigc::mem_fun(*this, &Shell::on_health));
     m_health.signal_copy_all().connect([this] { copy_text(m_health.report()); });
     m_health.signal_smartctl().connect(sigc::mem_fun(*this, &Shell::on_smartctl));
     m_health.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_health_menu));
+    m_fstab.signal_add().connect([this] { on_fstab_add(nullptr); });
+    m_fstab.signal_save().connect(sigc::mem_fun(*this, &Shell::on_fstab_save));
+    m_fstab.signal_discard().connect(sigc::mem_fun(*this, &Shell::on_fstab_discard));
+    m_fstab.signal_copy().connect([this] { copy_text(m_fstab_draft.preview()); });
+    m_fstab.signal_reread().connect([this] { on_fstab_read(false); });
+    m_fstab.signal_change().connect(sigc::mem_fun(*this, &Shell::on_fstab_change));
+    m_fstab.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_fstab_menu));
     m_iso.signal_done().connect(sigc::mem_fun(*this, &Shell::queue_read_drives));
     m_colours.signal_pick().connect(sigc::mem_fun(*this, &Shell::on_colour_pick));
     m_colours.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_colour_menu));
@@ -193,6 +203,11 @@ void Shell::build_popovers() {  // zone
     m_health_menu.set_menu_model(hm);
     m_health_menu.set_has_arrow(true);
     m_health_menu.set_parent(m_body);
+
+    m_fstab_model = Gio::Menu::create();   // filled per line by on_fstab_menu
+    m_fstab_menu.set_menu_model(m_fstab_model);
+    m_fstab_menu.set_has_arrow(true);
+    m_fstab_menu.set_parent(m_body);
 
     m_probe_menu.set_menu_model(pm);
     m_probe_menu.set_has_arrow(true);

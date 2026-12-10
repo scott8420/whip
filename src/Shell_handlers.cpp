@@ -79,6 +79,7 @@ void Shell::on_nav(const std::string& id) {  // handler
         m_probe_timer.disconnect();
     }
     m_page = id;
+    update_undo_ui();   // Undo names what it would undo on THIS page
 }
 
 // ── the drive / partition menu ─────────────────────────────────────────────
@@ -104,7 +105,14 @@ void Shell::on_drives_menu(DrivesPage::Target t, Gtk::Widget& at, double x, doub
     if (v && !model::mount_point(*v).empty()) {
         auto open = Gio::Menu::create();
         open->append("Open in Files", "part.open");
+        open->append("Show what fills it", "part.usage");
         m_part_model->append_section(open);
+    }
+    // s008: start-up mounts, for anything that can have one.
+    if (s && in && model::cannot_add(*in, *d).empty()) {
+        auto st = Gio::Menu::create();
+        st->append(fstab_entry_for(*in) ? "Change its start-up mount\u2026" : "Mount at start-up\u2026", "part.fstab");
+        m_part_model->append_section(st);
     }
     // Mount / unmount: removable drives only (the same rule as formatting --
     // unmounting /boot from here helps nobody).
@@ -191,6 +199,20 @@ void Shell::on_drives_action(const std::string& a, DrivesPage::Target t) {  // h
     else if (a == "new")       on_new_part();
     else if (a == "iso")       on_write_iso(t.drive);
     else if (a == "health")    on_nav("health");
+    else if (a == "usage")     on_usage();
+    else if (a == "fstab")     on_fstab_for_volume();
+}
+
+// s007: the Usage page on the menu's mounted partition.
+void Shell::on_usage() {  // handler
+    const model::Drive* d = m_drives.drive(m_menu_target.drive);
+    if (!d) return;
+    const model::Segment* s = m_drives.segment(m_menu_target);
+    const model::Volume* v = s ? s->vol : &d->dev;
+    const std::string m = v ? model::mount_point(*v) : std::string{};
+    if (m.empty()) return;
+    m_usage.show_mount(m);
+    on_nav("usage");
 }
 
 // s005: the Write ISO page with this drive chosen.
@@ -423,6 +445,12 @@ void Shell::on_colours_reset_all() {  // handler
 }
 
 void Shell::on_undo() {  // handler
+    // On the Start-up page Ctrl+Z undoes a line of the draft; elsewhere a colour.
+    if (m_page == "fstab") {
+        const auto r = m_fstab_journal.undo();
+        if (r.done) if (auto lg = log::get(log::Area::Shell)) lg->info("undid: {}", r.label);
+        return;
+    }
     const auto r = m_journal.undo();
     if (!r.done) return;
     if (auto lg = log::get(log::Area::Shell)) lg->info("undid: {}", r.label);
@@ -431,6 +459,11 @@ void Shell::on_undo() {  // handler
 }
 
 void Shell::on_redo() {  // handler
+    if (m_page == "fstab") {
+        const auto r = m_fstab_journal.redo();
+        if (r.done) if (auto lg = log::get(log::Area::Shell)) lg->info("redid: {}", r.label);
+        return;
+    }
     const auto r = m_journal.redo();
     if (!r.done) return;
     if (auto lg = log::get(log::Area::Shell)) lg->info("redid: {}", r.label);

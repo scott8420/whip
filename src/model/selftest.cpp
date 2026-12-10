@@ -9,11 +9,13 @@
 //                the stylesheet it makes.
 //   * look    -- the sidebar lints clean; look.css and the tint list agree.
 //   * keys    -- no two shortcuts collide.
+//   * fstab   -- (s008) parse, words, checks, the draft and what Save will do.
 //
 //   cmake --build build --target whip_selftest && ./build/whip_selftest
 
 #include "model/Drives.hpp"
 #include "model/Format.hpp"
+#include "model/Fstab.hpp"
 #include "model/Help.hpp"
 #include "model/Iso.hpp"
 #include "model/Look.hpp"
@@ -24,6 +26,7 @@
 #include "model/Smart.hpp"
 #include "model/Theme.hpp"
 #include "model/Undo.hpp"
+#include "model/Usage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -989,7 +992,291 @@ void test_smart() {
     check("smart: junk json", !model::parse_smartctl_json("nope").available);
 }
 
+void test_usage() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("whip-usage-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "Videos");
+    fs::create_directories(root / "notes");
+    fs::create_directories(root / "locked");
+    auto write = [](const fs::path& p, std::size_t n) {
+        std::ofstream o(p, std::ios::binary);
+        std::string chunk(65536, 'x');
+        for (std::size_t w = 0; w < n; w += chunk.size()) o.write(chunk.data(), std::streamsize(std::min(chunk.size(), n - w)));
+    };
+    write(root / "Videos" / "holiday.mkv", 3u << 20);
+    fs::create_hard_link(root / "Videos" / "holiday.mkv", root / "Videos" / "same-holiday.mkv");
+    for (int i = 0; i < 10; ++i) write(root / "notes" / ("n" + std::to_string(i) + ".txt"), 9000);
+    fs::create_directory_symlink(root / "Videos", root / "link-to-videos");
+    write(root / "locked" / "secret.bin", 2u << 20);
+    fs::permissions(root / "locked", fs::perms::none);
+    const bool root_user = ::geteuid() == 0;
+
+    model::ScanProgress p;
+    const auto r = model::scan_usage(root.string(), p);
+    fs::permissions(root / "locked", fs::perms::owner_all);
+    check("usage: scan ok", r.error.empty() && !r.cancelled, r.error);
+    const model::UsageNode* vids = nullptr;
+    const model::UsageNode* notes = nullptr;
+    for (const auto& c : r.root.children) {
+        if (c.name == "Videos") vids = &c;
+        if (c.name == "notes") notes = &c;
+    }
+    check("usage: folders found", vids && notes);
+    check("usage: symlinked folder not followed", std::none_of(r.root.children.begin(), r.root.children.end(),
+          [](const model::UsageNode& c) { return c.dir && c.name == "link-to-videos"; }));
+    if (vids) {
+        check("usage: hard link counted once", vids->files == 1 && vids->bytes >= (3u << 20) && vids->bytes < (4u << 20),
+              std::to_string(vids->bytes));
+        check("usage: video folder is video", vids->kind == model::Kind::Video);
+        check("usage: big file kept as its own node", !vids->children.empty() && vids->children[0].name.find("holiday.mkv") != std::string::npos);
+    }
+    if (notes) {
+        check("usage: small files summed", notes->children.size() == 1 && notes->children[0].small &&
+              notes->children[0].files == 10, notes->children.empty() ? "" : notes->children[0].name);
+        check("usage: text is code-and-text", notes->kind == model::Kind::Code);
+    }
+    if (!root_user)
+        check("usage: unreadable folder counted", r.unreadable == 1 && model::usage_words(r).find("couldn't be read") != std::string::npos,
+              std::to_string(r.unreadable));
+    check("usage: biggest first", r.root.children.size() >= 2 && r.root.children[0].bytes >= r.root.children[1].bytes);
+    check("usage: progress counted", p.files.load() >= 11);
+    check("usage: words", model::usage_words(r).rfind("Scanned ", 0) == 0, model::usage_words(r));
+    check("usage: hidden space said", model::usage_words(r, r.root.bytes * 3).find("isn't visible to Whip") != std::string::npos);
+    model::ScanProgress stop; stop.cancel = true;
+    check("usage: cancel", model::scan_usage(root.string(), stop).cancelled);
+    check("usage: missing folder", !model::scan_usage((root / "nope").string(), p).error.empty());
+    fs::remove_all(root);
+
+    check("usage: kinds", model::kind_of_name("a.JPG") == model::Kind::Image && model::kind_of_name("x.tar.zst") == model::Kind::Archive &&
+          model::kind_of_name("Fedora.iso") == model::Kind::DiskImage && model::kind_of_name("libfoo.so.1.2") == model::Kind::Program &&
+          model::kind_of_name("README") == model::Kind::Other);
+
+    // squarify: every weight gets its share, inside the area, no overlap.
+    const std::vector<double> w{6, 6, 4, 3, 2, 2, 1};
+    const model::Rect area{10, 20, 600, 400};
+    const auto rs = model::squarify(w, area);
+    double total = 0, sumw = 0, worst_ratio = 1;
+    bool inside = true, share = true;
+    for (double x : w) sumw += x;
+    for (std::size_t i = 0; i < rs.size(); ++i) {
+        const auto& q = rs[i];
+        total += q.w * q.h;
+        inside = inside && q.x >= area.x - 1e-6 && q.y >= area.y - 1e-6 && q.x + q.w <= area.x + area.w + 1e-6 &&
+                 q.y + q.h <= area.y + area.h + 1e-6;
+        share = share && std::abs(q.w * q.h - w[i] / sumw * area.w * area.h) < 1e-6 * area.w * area.h;
+        worst_ratio = std::max(worst_ratio, std::max(q.w / q.h, q.h / q.w));
+    }
+    bool overlap = false;
+    for (std::size_t i = 0; i < rs.size(); ++i)
+        for (std::size_t j = i + 1; j < rs.size(); ++j) {
+            const auto& a = rs[i]; const auto& b = rs[j];
+            if (a.x + 1e-6 < b.x + b.w && b.x + 1e-6 < a.x + a.w && a.y + 1e-6 < b.y + b.h && b.y + 1e-6 < a.y + a.h) overlap = true;
+        }
+    check("treemap: fills the area", std::abs(total - area.w * area.h) < 1e-3, std::to_string(total));
+    check("treemap: areas proportional", share);
+    check("treemap: inside, no overlap", inside && !overlap);
+    check("treemap: near square (ratio < 3)", worst_ratio < 3, std::to_string(worst_ratio));
+    check("treemap: empty", model::squarify({}, area).empty());
+
+    model::UsageNode f; f.dir = true; f.bytes = 1000;
+    for (int i = 0; i < 5; ++i) { model::UsageNode c; c.name = "c" + std::to_string(i); c.bytes = i == 0 ? 990 : 2; f.children.push_back(c); }
+    const auto t = model::tiles_for(f, 0.004);
+    check("treemap: tiny ones merged", t.size() == 2 && t[1].child == -1 && t[1].count == 4 && t[1].name == "4 more items",
+          std::to_string(t.size()));
+}
+
 }  // namespace
+// s008: /etc/fstab -- parse, escapes, words, checks, the draft as an undo
+// store (the gate), changes as UDisks will make them, the preview.
+void test_fstab() {
+    std::cout << "\nfstab\n";
+    {   // escapes round-trip
+        check("fstab: unescape \\040", model::fstab_unescape("/mnt/My\\040Stuff") == "/mnt/My Stuff");
+        check("fstab: unescape at the end", model::fstab_unescape("a\\040") == "a ");
+        check("fstab: a lone backslash stays", model::fstab_unescape("a\\b") == "a\\b");
+        check("fstab: escape", model::fstab_escape("my data\\x") == "my\\040data\\134x");
+        check("fstab: round trip", model::fstab_unescape(model::fstab_escape("a b\tc\\d")) == "a b\tc\\d");
+    }
+    const auto mac = model::parse_lsblk(slurp(std::string(WHIP_SOURCE_DIR) + "/tests/fixtures/lsblk-mac.json"));
+    const auto text = slurp(std::string(WHIP_SOURCE_DIR) + "/tests/fixtures/fstab-asahi");
+    const auto f = model::parse_fstab(text);
+    check("fstab: seven entries", f.entries.size() == 7, std::to_string(f.entries.size()));
+    check("fstab: every line kept", f.lines.size() == f.line_entry.size());
+    check("fstab: no bad lines", f.bad_lines.empty());
+    if (f.entries.size() == 7) {
+        const auto& root = f.entries[0];
+        check("fstab: root fields", root.spec == "UUID=f3d0" && root.dir == "/" && root.type == "btrfs" &&
+                                    root.opts == "subvol=root,compress=zstd:1,x-systemd.growfs" && root.passno == 0);
+        check("fstab: /boot passno", f.entries[1].freq == 1 && f.entries[1].passno == 2);
+        check("fstab: label unescaped", f.entries[5].spec == "LABEL=Backup Disk");
+        check("fstab: short line counted", f.entries[5].fields == 4 && f.entries[5].opts == "defaults");
+        check("fstab: order is the line", f.lines[std::size_t(f.entries[0].order)].starts_with("UUID=f3d0"));
+        check("fstab: entry_line", model::entry_line(f.entries[5]) == "LABEL=Backup\\040Disk /mnt/backup ext4 defaults 0 0");
+
+        const std::vector<std::string> mounted = {"/", "/home", "/boot", "/boot/efi"};
+        const auto w0 = model::describe(f.entries[0], mac, mounted);
+        check("fstab: root is system", w0.system && w0.title.starts_with("Your system"));
+        check("fstab: root found on the Mac drive", w0.what.find("nvme0n1p6") != std::string::npos, w0.what);
+        check("fstab: root subvolume in words", w0.what.find("subvolume “root”") != std::string::npos);
+        check("fstab: mounted now", w0.status == "Mounted now" && w0.status_class == "ok");
+        check("fstab: compress words", std::find(w0.options.begin(), w0.options.end(),
+                                                 "Compressed (zstd, level 1)") != w0.options.end());
+        const auto wu = model::describe(f.entries[4], mac, mounted);
+        check("fstab: USB entry plugged in", wu.status.starts_with("Plugged in"), wu.status);
+        check("fstab: USB entry with no nofail warns", !wu.warnings.empty() &&
+                                                       wu.warnings[0].find("nofail") != std::string::npos);
+        check("fstab: USB entry not system", !wu.system);
+        const auto wb = model::describe(f.entries[5], mac, mounted);
+        check("fstab: short line locked", wb.locked && !wb.why_locked.empty());
+        check("fstab: missing drive", wb.status == "Not plugged in");
+        const auto wt = model::describe(f.entries[6], mac, mounted);
+        check("fstab: tmpfs has no device warning", wt.warnings.empty() && wt.status == "Not mounted");
+        check("fstab: /boot/efi umask words", model::describe(f.entries[2], mac, mounted).options.front() ==
+                                              "Only its owner can open it");
+    }
+    {   // options
+        check("opts: has", model::has_opt("a,nofail,b=1", "nofail") && model::has_opt("a,b=1", "b"));
+        check("opts: value", model::opt_value("x-systemd.device-timeout=10s,nofail", "x-systemd.device-timeout") == "10s");
+        check("opts: add", model::set_opt("defaults", "nofail", true) == "defaults,nofail");
+        check("opts: no double add", model::set_opt("nofail", "nofail", true) == "nofail");
+        check("opts: remove last -> defaults", model::set_opt("nofail", "nofail", false) == "defaults");
+        check("opts: remove keeps the rest", model::set_opt("defaults,nofail,ro", "nofail", false) == "defaults,ro");
+        check("opts: set value", model::set_opt_value("nofail", "x-systemd.device-timeout", "10s") ==
+                                 "nofail,x-systemd.device-timeout=10s");
+        check("opts: change value", model::set_opt_value("a=1,b", "a", "2") == "a=2,b");
+        check("opts: drop value", model::set_opt_value("a=1,b", "a", "") == "b");
+        check("opts: timeout words", model::option_words("x-systemd.device-timeout=10s") ==
+                                     "Start-up waits at most 10 seconds for it");
+        check("opts: defaults has no words", model::option_words("defaults").empty());
+        check("opts: unknown kept verbatim", model::option_words("zzz=1") == "zzz=1");
+    }
+    {   // a new entry
+        const model::Drive& stick = mac[3];
+        const model::Volume& v = stick.dev.children[0];
+        check("suggest: can add the stick", model::cannot_add(v, stick).empty(), model::cannot_add(v, stick));
+        const auto e = model::suggest_entry(v, stick, 1000, 1000, {"/mnt/USB"});
+        check("suggest: by UUID", e.spec == "UUID=1234-ABCD");
+        check("suggest: next free folder", e.dir == "/mnt/USB-2", e.dir);
+        check("suggest: vfat, owned by you, nofail",
+              e.type == "vfat" && model::has_opt(e.opts, "nofail") && model::opt_value(e.opts, "uid") == "1000",
+              e.opts);
+        check("suggest: no fsck for FAT", e.passno == 0);
+        check("refuse: the Mac's own drive", !model::cannot_add(mac[0].dev.children[5], mac[0]).empty());
+        model::Volume luks; luks.fstype = "crypto_LUKS"; luks.uuid = "x";
+        check("refuse: LUKS", !model::cannot_add(luks, stick).empty());
+        check("mount type: ntfs -> ntfs3", model::mount_type("ntfs") == "ntfs3");
+        check("folder name", model::folder_name("My Stick!") == "My-Stick" && model::folder_name("..x") == "x");
+
+        auto others = f.entries;
+        auto c = model::check_entry(e, others, std::nullopt, mac);
+        check("check: suggestion is clean", c.errors.empty(), c.errors.empty() ? "" : c.errors[0]);
+        auto dup = e; dup.dir = "/mnt/USB";
+        check("check: folder taken", !model::check_entry(dup, others, std::nullopt, mac).errors.empty());
+        auto rel = e; rel.dir = "mnt/x";
+        check("check: relative folder", !model::check_entry(rel, others, std::nullopt, mac).errors.empty());
+        auto home = e; home.dir = "/home";
+        others.erase(others.begin() + 3);
+        check("check: no new /home", !model::check_entry(home, others, std::nullopt, mac).errors.empty());
+        auto sp = e; sp.opts = "nofail, ro";
+        check("check: spaces in options", !model::check_entry(sp, others, std::nullopt, mac).errors.empty());
+        auto nf = e; nf.opts = "defaults";
+        const auto cn = model::check_entry(nf, others, std::nullopt, mac);
+        check("check: no nofail warns", cn.errors.empty() && !cn.warnings.empty());
+        auto wrong = e; wrong.type = "ext4";
+        check("check: wrong type", !model::check_entry(wrong, others, std::nullopt, mac).errors.empty());
+        auto moved = f.entries[1]; moved.dir = "/boot2";
+        check("check: moving /boot refused", !model::check_entry(moved, {}, f.entries[1], mac).errors.empty());
+        auto opts = f.entries[1]; opts.opts = "defaults,noatime";
+        const auto co = model::check_entry(opts, {}, f.entries[1], mac);
+        check("check: options on /boot allowed, with a warning", co.errors.empty() && !co.warnings.empty());
+    }
+    {   // findmnt
+        const auto w = model::findmnt_words(
+            "\n0 parse errors, 2 errors, 0 warnings\n/mnt/nope\n   [E] unreachable on boot required target: No such file or directory\n"
+            "   [E] unreachable on boot required source: UUID=dead\n/tmp\n   [ ] target exists\n");
+        check("findmnt: two problems", w.size() == 2, std::to_string(w.size()));
+        check("findmnt: in words", w.size() == 2 && w[0].starts_with("/mnt/nope: the folder doesn't exist yet. That's fine") &&
+                                   w[1].find("UUID=dead") != std::string::npos);
+        check("findmnt: nothing", model::findmnt_words("\n0 parse errors, 0 errors, 0 warnings\n/\n   [ ] target exists\n").empty());
+    }
+    {   // the draft: undo store, gate, changes, preview
+        model::FstabDraft d;
+        model::Journal<model::FstabDraft> j{d};
+        d.set_door([&j] { return j.open(); });
+        d.load(model::parse_fstab(text));
+        check("draft: loads clean", !d.dirty() && d.entries().size() == 7);
+        const auto es = d.entries();
+        const int usb = es[4].first, tmp = es[6].first, boot = es[1].first;
+
+        auto e = es[4].second;
+        e.opts = "nofail,x-systemd.device-timeout=10s";
+        j.run("Change /mnt/USB", {usb}, [&] { d.put(usb, e); });
+        j.run("Remove /tmp/ram", {tmp}, [&] { d.put(tmp, std::nullopt); });
+        model::FstabEntry n{"UUID=abcd", "/mnt/new", "ext4", "nofail", 0, 2, 6, d.end_order()};
+        const int nid = d.next_id();
+        j.run("Add /mnt/new", {nid}, [&] { d.put(nid, n); });
+        check("draft: gate holds", d.stray_writes() == 0);
+        d.put(999, n);
+        check("draft: a write outside counts", d.stray_writes() == 1);
+        d.put(999, std::nullopt);
+
+        const auto ch = d.changes();
+        check("draft: three changes in Save's order", ch.size() == 3 &&
+              ch[0].kind == model::FstabDraft::Change::Kind::Remove &&
+              ch[1].kind == model::FstabDraft::Change::Kind::Update &&
+              ch[2].kind == model::FstabDraft::Change::Kind::Add, std::to_string(ch.size()));
+        check("draft: change words", ch.size() == 3 && ch[0].words() == "Remove /tmp/ram" &&
+                                     ch[1].words() == "Change /mnt/USB" && ch[2].words() == "Add /mnt/new");
+        check("draft: removed listed", d.removed().size() == 1 && d.removed()[0].first == tmp);
+        const std::string pv = d.preview();
+        check("draft: preview keeps comments", pv.find("# Created by anaconda") != std::string::npos);
+        check("draft: preview drops removed", pv.find("/tmp/ram") == std::string::npos);
+        check("draft: preview moves the change to the end, as UDisks does",
+              pv.find("UUID=1234-ABCD /mnt/USB vfat nofail,x-systemd.device-timeout=10s 0 0\nUUID=abcd /mnt/new ext4 nofail 0 2\n") != std::string::npos &&
+              pv.find("UUID=1234-ABCD                            /mnt/USB") == std::string::npos, pv);
+        check("draft: preview keeps /boot's own spacing",
+              pv.find("UUID=b00t                                 /boot ") != std::string::npos);
+
+        j.undo(); j.undo(); j.undo();
+        check("draft: undo all -> clean", !d.dirty() && d.entries().size() == 7);
+        j.redo();
+        check("draft: redo", d.changes().size() == 1);
+        j.redo(); j.redo();
+
+        // Saved: the file now reads as the preview. Ids carry over.
+        d.reload(model::parse_fstab(d.preview()));
+        check("reload: clean after save", !d.dirty());
+        check("reload: ids kept", d.get(usb) && d.get(nid) && !d.get(tmp) && d.get(boot));
+        j.undo();   // un-add /mnt/new: now a change against the new file
+        const auto after = d.changes();
+        check("reload: undo after save is a change to save", after.size() == 1 &&
+              after[0].kind == model::FstabDraft::Change::Kind::Remove && after[0].before->dir == "/mnt/new");
+        check("draft: boot unchanged", d.get(boot) && d.get(boot)->dir == "/boot");
+
+        // Half a save: the file got the removal, not the change. Read again
+        // keeps the change waiting.
+        model::FstabDraft h;
+        model::Journal<model::FstabDraft> hj{h};
+        h.load(model::parse_fstab(text));
+        const auto hs = h.entries();
+        auto ch2 = hs[4].second; ch2.opts = "nofail";
+        hj.run("c", {hs[4].first}, [&] { h.put(hs[4].first, ch2); });
+        hj.run("r", {hs[6].first}, [&] { h.put(hs[6].first, std::nullopt); });
+        model::FstabEntry add{"UUID=x", "/mnt/x", "ext4", "nofail", 0, 2, 6, h.end_order()};
+        const int aid = h.next_id();
+        hj.run("a", {aid}, [&] { h.put(aid, add); });
+        std::string half = text;
+        half.erase(half.find("tmpfs"));   // the tmpfs line was the last one
+        h.reload(model::parse_fstab(half));
+        const auto left = h.changes();
+        check("reload: half a save keeps the rest", left.size() == 2 &&
+              left[0].kind == model::FstabDraft::Change::Kind::Update &&
+              left[1].kind == model::FstabDraft::Change::Kind::Add, std::to_string(left.size()));
+        check("reload: the change kept its id", h.get(hs[4].first) && h.get(hs[4].first)->opts == "nofail");
+        check("reload: the removed line is gone for good", !h.get(hs[6].first) && h.removed().empty());
+    }
+}
 
 int main() {
     std::cout << "whip_selftest\n";
@@ -1006,6 +1293,8 @@ int main() {
     test_busy();
     test_iso();
     test_smart();
+    test_usage();
+    test_fstab();
     std::cout << "\n" << g_pass << " pass / " << g_fail << " fail\n";
     return g_fail == 0 ? 0 : 1;
 }

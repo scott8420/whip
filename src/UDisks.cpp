@@ -22,6 +22,16 @@ Glib::VariantBase t(std::uint64_t v)      { return Glib::Variant<guint64>::creat
 Glib::VariantBase b(bool v)               { return Glib::Variant<bool>::create(v); }
 Glib::VariantBase m(const VMap& v)        { return Glib::Variant<VMap>::create(v); }
 
+// An fstab configuration item: ('fstab', {fsname, dir, type, opts: ay;
+// freq, passno: i}). Strings go UNESCAPED; UDisks escapes them in the file.
+Glib::VariantBase fstab_item(const model::FstabEntry& e) {
+    auto ay = [](const std::string& v) -> Glib::VariantBase { return Glib::Variant<std::string>::create(v); };
+    VMap d{{"fsname", ay(e.spec)}, {"dir", ay(e.dir)}, {"type", ay(e.type)}, {"opts", ay(e.opts)},
+           {"freq", Glib::Variant<gint32>::create(e.freq)}, {"passno", Glib::Variant<gint32>::create(e.passno)}};
+    return Glib::VariantContainerBase::create_tuple({Glib::Variant<Glib::ustring>::create("fstab"),
+                                                     Glib::Variant<VMap>::create(d)});
+}
+
 Glib::VariantContainerBase tuple(const std::vector<Glib::VariantBase>& v) {
     return Glib::VariantContainerBase::create_tuple(v);
 }
@@ -426,6 +436,34 @@ void UDisks::run(std::shared_ptr<std::vector<Call>> calls, std::size_t i,
                     run(calls, i + 1, begun, done);
                 },
                 kName, kLongTimeout, Gio::DBus::CallFlags::ALLOW_INTERACTIVE_AUTHORIZATION);
+}
+
+void UDisks::fstab_apply(const std::vector<model::FstabDraft::Change>& changes,
+                         const std::vector<std::string>& blocks, StepBegun begun, JobDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, 0); return; }
+    using K = model::FstabDraft::Change::Kind;
+    auto calls = std::make_shared<std::vector<Call>>();
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        const auto& c = changes[i];
+        const std::string path = model::udisks_block_path(i < blocks.size() ? blocks[i] : std::string{});
+        const VMap none;
+        switch (c.kind) {
+            case K::Remove:
+                calls->push_back({path, "org.freedesktop.UDisks2.Block", "RemoveConfigurationItem",
+                                  tuple({fstab_item(*c.before), m(none)})});
+                break;
+            case K::Update:
+                calls->push_back({path, "org.freedesktop.UDisks2.Block", "UpdateConfigurationItem",
+                                  tuple({fstab_item(*c.before), fstab_item(*c.after), m(none)})});
+                break;
+            case K::Add:
+                calls->push_back({path, "org.freedesktop.UDisks2.Block", "AddConfigurationItem",
+                                  tuple({fstab_item(*c.after), m(none)})});
+                break;
+        }
+        if (auto lg = log::get(log::Area::Io)) lg->info("fstab: {} (on {})", c.words(), path);
+    }
+    run(calls, 0, std::move(begun), std::move(done));
 }
 
 }  // namespace whip

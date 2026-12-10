@@ -83,6 +83,8 @@ std::vector<NavEntry> whip_nav() {
         {false, "probe",   "drive-removable-media-symbolic", "USB probe", "teal"},
         {false, "iso",     "media-optical-symbolic",        "Write ISO", "orange"},
         {false, "health",  "emblem-ok-symbolic",            "Health",   "green"},
+        {false, "usage",   "view-grid-symbolic",            "Usage",    "amber"},
+        {false, "fstab",   "drive-harddisk-system-symbolic", "Start-up", "indigo"},
         {true,  "",        "",                              "WHIP",     ""},
         {false, "colours", "preferences-color-symbolic",    "Colours", "violet"},
     };

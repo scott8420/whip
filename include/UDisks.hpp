@@ -1,6 +1,7 @@
 #pragma once
 #include "model/Format.hpp"
 #include "model/Smart.hpp"
+#include "model/Fstab.hpp"
 
 #include <giomm/dbusconnection.h>
 
@@ -84,6 +85,16 @@ public:
     // NVMe.Controller's properties + SmartGetAttributes. No record ->
     // available = false with UDisks2's reason.
     void read_health(const std::string& block, HealthDone done);
+
+    // s008: Save on the Start-up page. One call per change, in the order
+    // given (model::FstabDraft::changes: removes, updates, adds):
+    // Block.RemoveConfigurationItem / UpdateConfigurationItem /
+    // AddConfigurationItem with an ('fstab', {...}) item. `blocks[i]` is the
+    // block object to call change i on -- any will do (UDisks finds the line
+    // by its six fields), so the caller names the entry's own drive when it is
+    // plugged in, else any drive. polkit asks once (modify-system-configuration).
+    void fstab_apply(const std::vector<model::FstabDraft::Change>& changes,
+                     const std::vector<std::string>& blocks, StepBegun begun, JobDone done);
 
 private:
     void health_from_drive(const std::string& drive_path, HealthDone done);

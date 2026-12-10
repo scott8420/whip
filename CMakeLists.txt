@@ -29,6 +29,8 @@ add_library(whip_model STATIC
     # Writing a bootable stick from an ISO: SHA-256, CHECKSUM files, the header.
     src/model/Iso.cpp
     src/model/Smart.cpp
+    src/model/Usage.cpp
+    src/model/Fstab.cpp
     # What the window remembers: which drive cards are folded.
     src/model/View.cpp
     # The user's colours: the roles, the undo store, the file, the stylesheet.
@@ -81,6 +83,9 @@ add_executable(whip
     src/Look.cpp
     src/Shell.cpp
     src/Shell_zones.cpp
+    src/Shell_fstab.cpp
+    src/FstabPage.cpp
+    src/FstabDialog.cpp
     src/Shell_bindings.cpp
     src/Shell_handlers.cpp
     src/Shell_helpers.cpp
@@ -88,6 +93,7 @@ add_executable(whip
     src/ProbePage.cpp
     src/IsoPage.cpp
     src/HealthPage.cpp
+    src/UsagePage.cpp
     src/DiskMap.cpp
     src/ColoursPage.cpp
     src/DetailsPanel.cpp

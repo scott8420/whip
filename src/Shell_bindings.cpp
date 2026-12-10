@@ -2,6 +2,8 @@
 #include "Log.hpp"
 
 #include <gtkmm/eventcontrollerkey.h>
+#include <giomm/appinfo.h>
+#include <glibmm/convert.h>
 
 // Shell_bindings.cpp -- BINDINGS: what is wired to what. Accelerators are not
 // here: App::on_startup wires them from model::shortcut_registry().
@@ -22,6 +24,11 @@ void Shell::bind_actions() {  // bindings
     m_act_undo = add_action("undo", sigc::mem_fun(*this, &Shell::on_undo));
     m_act_redo = add_action("redo", sigc::mem_fun(*this, &Shell::on_redo));
     m_journal.set_on_change([this] { update_undo_ui(); });
+    m_fstab_journal.set_on_change([this] {
+        update_undo_ui();
+        m_fstab.set_note("", "");   // "Saved." is about the file before this step
+        fstab_show();
+    });
 
     // ── part.* -- the drive / partition menu ────────────────────────────────
     m_part_actions = Gio::SimpleActionGroup::create();
@@ -30,6 +37,8 @@ void Shell::bind_actions() {  // bindings
             on_part_copy(Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get());
         });
     m_part_actions->add_action("open", sigc::mem_fun(*this, &Shell::on_part_open));
+    m_part_actions->add_action("usage", sigc::mem_fun(*this, &Shell::on_usage));
+    m_part_actions->add_action("fstab", sigc::mem_fun(*this, &Shell::on_fstab_for_volume));
     m_part_actions->add_action("format", [this] { on_format(m_menu_target.drive); });
     m_part_actions->add_action("iso", [this] { on_write_iso(m_menu_target.drive); });
     m_part_actions->add_action("mount", sigc::mem_fun(*this, &Shell::on_mount));
@@ -60,6 +69,29 @@ void Shell::bind_actions() {  // bindings
     m_health_actions->add_action("again", sigc::mem_fun(*this, &Shell::on_health));
     m_health_actions->add_action("drives", [this] { on_nav("drives"); });
     insert_action_group("health", m_health_actions);
+
+    // ── fstab.* -- a Start-up line's menu (s008) ────────────────────────────
+    m_fstab_actions = Gio::SimpleActionGroup::create();
+    m_fstab_actions->add_action("change", [this] { on_fstab_change(m_fstab_target); });
+    m_fstab_actions->add_action("remove", [this] { on_fstab_remove(m_fstab_target); });
+    m_fstab_actions->add_action("restore", [this] { on_fstab_restore(m_fstab_target); });
+    m_fstab_actions->add_action("mount", [this] { on_fstab_mount(m_fstab_target); });
+    m_fstab_actions->add_action("open", [this] {
+        if (const auto e = m_fstab_draft.get(m_fstab_target)) {
+            try { Gio::AppInfo::launch_default_for_uri(Glib::filename_to_uri(e->dir)); }
+            catch (const Glib::Error& err) {
+                if (auto lg = log::get(log::Area::Shell)) lg->warn("couldn't open {}: {}", e->dir, err.what());
+            }
+        }
+    });
+    m_fstab_actions->add_action("drives", [this] { on_nav("drives"); });
+    m_fstab_actions->add_action("copy", [this] {
+        auto e = m_fstab_draft.get(m_fstab_target);
+        if (!e) e = m_fstab_draft.base_entry(m_fstab_target);
+        if (e) copy_text(model::entry_line(*e));
+    });
+    m_fstab_actions->add_action("copy-all", [this] { copy_text(m_fstab_draft.preview()); });
+    insert_action_group("fstab", m_fstab_actions);
 
     // ── colour.* -- a Colours row's menu ────────────────────────────────────
     m_colour_actions = Gio::SimpleActionGroup::create();

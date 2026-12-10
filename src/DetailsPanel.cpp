@@ -212,7 +212,11 @@ void DetailsPanel::show_segment(const model::Drive& d, const model::Segment& s,
             para(why, "dim");
         }
     }
-    if (s.vol && !model::mount_point(*s.vol).empty()) { button("Open in Files", "open"); any = true; }
+    if (s.vol && !model::mount_point(*s.vol).empty()) {
+        button("Open in Files", "open");
+        button("Show what fills it", "usage");
+        any = true;
+    }
     if (s.vol && !model::innermost(s.vol)->uuid.empty()) { button("Copy UUID", "copy-uuid"); any = true; }
     if (refuse_why.empty())
         if (const model::Volume* fsv = model::mountable(s.vol)) {
