@@ -1,7 +1,12 @@
 #include "Shell.hpp"
 #include "AboutWindow.hpp"      // complete type for ~unique_ptr<AboutWindow> in ~Shell()
 #include "ShortcutsDialog.hpp"  // ditto
+#include "FormatDialog.hpp"     // ditto
+#include "UDisks.hpp"           // ditto
 #include "Log.hpp"
+
+#include <cstdlib>
+#include <string>
 
 // Shell.cpp -- GLUE. The ctor and the ordered build_ui() pass live here; every
 // other method body lives in a category file (see the index in Shell.hpp).
@@ -22,6 +27,9 @@ Shell::Shell()
     set_name("shell.window");
     // The one-door guard: a Theme write outside the journal is a stray.
     m_theme.set_door([this] { return m_journal.open(); });
+    // The test bench (docs/format.md): a loop device posing as a USB stick.
+    if (const char* l = std::getenv("WHIP_SHOW_LOOP"); l && std::string(l) == "1")
+        m_drives.set_show_loops(true);
 }
 
 // The popovers were parented by hand (set_parent), so they are unparented by
@@ -34,6 +42,7 @@ Shell::~Shell() {
 // The ordered pass: load what persists, construct, bind, paint, read.
 void Shell::build_ui() {
     load_theme();      // helper: before anything paints with it
+    load_view();       // helper: which drive cards start folded
     build_shell();     // zone
     build_pages();     // zone
     build_popovers();  // zone
@@ -41,6 +50,11 @@ void Shell::build_ui() {
     apply_theme();     // helper
     on_nav("drives");
     read_drives();     // helper: the first reading
+    // s002a: a stick plugged in after Whip started never appeared (Scott:
+    // "it doesn't see the thumb drive yet"). UDisks2 says when anything comes
+    // or goes; re-read then.
+    m_udisks = std::make_unique<UDisks>();
+    m_udisks->watch([this] { queue_read_drives(); });
 }
 
 }  // namespace whip

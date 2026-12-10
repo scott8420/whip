@@ -80,6 +80,7 @@ std::vector<NavEntry> whip_nav() {
     return {
         {true,  "",        "",                              "DISKS",    ""},
         {false, "drives",  "drive-harddisk-symbolic",       "Drives",   "sky"},
+        {false, "probe",   "drive-removable-media-symbolic", "USB probe", "teal"},
         {true,  "",        "",                              "WHIP",     ""},
         {false, "colours", "preferences-color-symbolic",    "Colours", "violet"},
     };

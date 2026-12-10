@@ -96,9 +96,15 @@ void Shell::build_nav() {  // zone
 
 void Shell::build_pages() {  // zone
     m_stack.add(m_drives, "drives", "Drives");
+    m_stack.add(m_probe, "probe", "USB probe");
     m_stack.add(m_colours, "colours", "Colours");
 
     m_drives.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_drives_menu));
+    m_drives.signal_action().connect(sigc::mem_fun(*this, &Shell::on_drives_action));
+    m_drives.signal_folds_changed().connect(sigc::mem_fun(*this, &Shell::save_view));
+    m_probe.signal_probe().connect(sigc::mem_fun(*this, &Shell::on_probe));
+    m_probe.signal_copy_all().connect([this] { on_probe_copy(-1); });
+    m_probe.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_probe_menu));
     m_colours.signal_pick().connect(sigc::mem_fun(*this, &Shell::on_colour_pick));
     m_colours.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_colour_menu));
     m_colours.signal_reset_all().connect(sigc::mem_fun(*this, &Shell::on_colours_reset_all));
@@ -157,6 +163,19 @@ void Shell::build_popovers() {  // zone
     m_colour_menu.set_menu_model(cm);
     m_colour_menu.set_has_arrow(true);
     m_colour_menu.set_parent(m_body);
+
+    auto pm = Gio::Menu::create();
+    auto p1 = Gio::Menu::create();
+    p1->append("Copy this stick's report", "probe.copy");
+    p1->append("Copy the whole probe", "probe.copy-all");
+    pm->append_section(p1);
+    auto p2 = Gio::Menu::create();
+    p2->append("Show on the Drives page", "probe.drives");
+    p2->append("Probe again", "probe.again");
+    pm->append_section(p2);
+    m_probe_menu.set_menu_model(pm);
+    m_probe_menu.set_has_arrow(true);
+    m_probe_menu.set_parent(m_body);
 }
 
 }  // namespace whip

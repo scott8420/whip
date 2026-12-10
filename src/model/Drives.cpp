@@ -112,12 +112,15 @@ std::vector<Drive> parse_lsblk(std::string_view text, std::string* error) {
     return out;
 }
 
-bool shown(const Drive& d) {
-    if (d.dev.size == 0) return false;
-    if (d.dev.type != "disk" && d.dev.type != "rom") return false;
-    if (d.dev.name.rfind("zram", 0) == 0) return false;
-    return true;
+std::string hidden_why(const Drive& d, bool loops) {
+    if (d.dev.size == 0) return "no size (no medium, or an unused device)";
+    if (d.dev.type == "loop") return loops ? std::string{} : "a loop device (WHIP_SHOW_LOOP=1 shows them)";
+    if (d.dev.type != "disk" && d.dev.type != "rom") return "type \"" + d.dev.type + "\"";
+    if (d.dev.name.rfind("zram", 0) == 0) return "zram (swap in RAM)";
+    return {};
 }
+
+bool shown(const Drive& d, bool loops) { return hidden_why(d, loops).empty(); }
 
 std::vector<Segment> layout(const Drive& d, std::uint64_t min_free) {
     std::vector<Segment> out;
@@ -209,6 +212,8 @@ std::string colour_key(const Volume& v) {
     if (f == "vfat" || f == "fat" || f == "msdos") return "vfat";
     if (f == "ntfs" || f == "ntfs3") return "ntfs";
     if (f == "exfat") return "exfat";
+    if (f == "f2fs")  return "f2fs";
+    if (f == "apfs" || f == "hfsplus") return "apfs";
     if (f == "swap")  return "swap";
     if (f == "crypto_LUKS") return "luks";
     if (f == "LVM2_member") return "lvm";

@@ -1,0 +1,183 @@
+{
+ "blockdevices": [
+  {
+   "name": "nvme0n1",
+   "path": "/dev/nvme0n1",
+   "type": "disk",
+   "size": 1000555581440,
+   "model": "APPLE SSD AP1024R",
+   "serial": "0ba0123456789abc",
+   "tran": "nvme",
+   "rm": false,
+   "ro": false,
+   "rota": false,
+   "pttype": "gpt",
+   "mountpoints": [
+    null
+   ],
+   "children": [
+    {
+     "name": "nvme0n1p1",
+     "path": "/dev/nvme0n1p1",
+     "type": "part",
+     "size": 524288000,
+     "start": 6,
+     "fstype": "apfs",
+     "partlabel": "iBootSystemContainer",
+     "parttypename": "Apple APFS",
+     "mountpoints": [
+      null
+     ]
+    },
+    {
+     "name": "nvme0n1p2",
+     "path": "/dev/nvme0n1p2",
+     "type": "part",
+     "size": 497000000000,
+     "start": 128006,
+     "fstype": "apfs",
+     "partlabel": "Container",
+     "parttypename": "Apple APFS",
+     "mountpoints": [
+      null
+     ]
+    },
+    {
+     "name": "nvme0n1p3",
+     "path": "/dev/nvme0n1p3",
+     "type": "part",
+     "size": 2500000000,
+     "start": 970830000,
+     "fstype": "apfs",
+     "partlabel": "",
+     "parttypename": "Apple APFS",
+     "mountpoints": [
+      null
+     ]
+    },
+    {
+     "name": "nvme0n1p4",
+     "path": "/dev/nvme0n1p4",
+     "type": "part",
+     "size": 524288000,
+     "start": 975713000,
+     "fstype": "vfat",
+     "fsver": "FAT32",
+     "label": "EFI - FEDOR",
+     "uuid": "5F66-17ED",
+     "parttypename": "EFI System",
+     "mountpoints": [
+      "/boot/efi"
+     ],
+     "fsused": 152000000,
+     "fsavail": 372000000
+    },
+    {
+     "name": "nvme0n1p5",
+     "path": "/dev/nvme0n1p5",
+     "type": "part",
+     "size": 1073741824,
+     "start": 976737000,
+     "fstype": "ext4",
+     "fsver": "1.0",
+     "label": "BOOT",
+     "uuid": "b00t",
+     "parttypename": "Linux extended boot",
+     "mountpoints": [
+      "/boot"
+     ],
+     "fsused": 620000000,
+     "fsavail": 380000000
+    },
+    {
+     "name": "nvme0n1p6",
+     "path": "/dev/nvme0n1p6",
+     "type": "part",
+     "size": 493000000000,
+     "start": 978834000,
+     "fstype": "btrfs",
+     "label": "fedora",
+     "uuid": "f3d0",
+     "parttypename": "Linux filesystem",
+     "mountpoints": [
+      "/home",
+      "/"
+     ],
+     "fsused": 319000000000,
+     "fsavail": 174000000000
+    },
+    {
+     "name": "nvme0n1p7",
+     "path": "/dev/nvme0n1p7",
+     "type": "part",
+     "size": 5400000000,
+     "start": 1941700000,
+     "fstype": "apfs",
+     "partlabel": "RecoveryOSContainer",
+     "parttypename": "Apple APFS",
+     "mountpoints": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "name": "nvme0n2",
+   "path": "/dev/nvme0n2",
+   "type": "disk",
+   "size": 3145728,
+   "model": "APPLE SSD AP1024R",
+   "tran": "nvme",
+   "rm": false,
+   "rota": false,
+   "mountpoints": [
+    null
+   ]
+  },
+  {
+   "name": "nvme0n3",
+   "path": "/dev/nvme0n3",
+   "type": "disk",
+   "size": 134217728,
+   "model": "APPLE SSD AP1024R",
+   "tran": "nvme",
+   "rm": false,
+   "rota": false,
+   "mountpoints": [
+    null
+   ]
+  },
+  {
+   "name": "sda",
+   "path": "/dev/sda",
+   "type": "disk",
+   "size": 64021856256,
+   "model": "Flash Drive FIT",
+   "serial": "0374212345",
+   "tran": "usb",
+   "rm": true,
+   "ro": false,
+   "rota": false,
+   "pttype": "dos",
+   "children": [
+    {
+     "name": "sda1",
+     "path": "/dev/sda1",
+     "type": "part",
+     "size": 64020807680,
+     "start": 2048,
+     "fstype": "vfat",
+     "fsver": "FAT32",
+     "label": "USB",
+     "uuid": "1234-ABCD",
+     "parttypename": "W95 FAT32 (LBA)",
+     "mountpoints": [
+      "/run/media/scott/USB"
+     ],
+     "fsused": 2100000000,
+     "fsavail": 61900000000
+    }
+   ]
+  }
+ ]
+}

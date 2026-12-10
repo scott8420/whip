@@ -1,7 +1,9 @@
 #pragma once
 #include "widgets/Widgets.hpp"
+#include "DetailsPanel.hpp"
 #include "model/Drives.hpp"
 #include "model/Theme.hpp"
+#include "model/View.hpp"
 
 #include <sigc++/signal.h>
 
@@ -15,7 +17,7 @@
 // DiskMap, and one row per slice of the map. The map and the rows are two
 // views of one selection: click either, both follow.
 //
-// Read-only in s001. It shows what model::parse_lsblk found and reports
+// The right side is the DetailsPanel (s002). Read-only in s001; It shows what model::parse_lsblk found and reports
 // right-clicks upward (signal_menu); the Shell owns the menu and its actions,
 // the same way it will own the partition jobs when they come.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -45,6 +47,21 @@ public:
     Target                selected() const { return m_sel; }
 
     void repaint_colours();   // the Theme changed: maps and swatches redraw
+    void set_show_loops(bool on) { m_loops = on; }   // WHIP_SHOW_LOOP=1: the test bench
+    bool show_loops() const { return m_loops; }
+
+    // Folding (s003): a card folds to its heading. The page keeps the
+    // choices; the Shell loads and saves them (~/.config/whip/view.json) and
+    // hears every change on signal_folds_changed. Not undoable: view state.
+    void set_folds(model::Folds f) { m_folds = std::move(f); }
+    const model::Folds& folds() const { return m_folds; }
+    bool folded(int drive) const;
+    void set_folded(int drive, bool folded);
+    void fold_all(bool folded);
+    sigc::signal<void()>& signal_folds_changed() { return m_sig_folds; }
+
+    // A button in the details panel: (action, the selection it was for).
+    sigc::signal<void(std::string, Target)>& signal_action() { return m_sig_action; }
 
     // (target, widget to aim at, x, y in that widget)
     sigc::signal<void(Target, Gtk::Widget&, double, double)>& signal_menu() { return m_sig_menu; }
@@ -53,18 +70,26 @@ private:
     struct Card;
     void build_card(int index);
     void select(Target t);
+    void paint_details();
+    void paint_fold(int index);
 
     const model::Theme&        m_theme;
     std::vector<model::Drive>  m_drives;
     std::vector<std::unique_ptr<Card>> m_cards;
     Target                     m_sel;
+    model::Folds               m_folds;
+    bool                       m_loops = false;
 
     widgets::Label          m_title;
     widgets::Label          m_sub;
     widgets::ScrolledWindow m_scroll;
     widgets::Box            m_list;    // the cards
+    widgets::Box            m_left;    // hero + cards
+    DetailsPanel            m_details;
 
     sigc::signal<void(Target, Gtk::Widget&, double, double)> m_sig_menu;
+    sigc::signal<void(std::string, Target)>                  m_sig_action;
+    sigc::signal<void()>                                     m_sig_folds;
 };
 
 }  // namespace whip

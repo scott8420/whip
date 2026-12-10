@@ -4,11 +4,20 @@
 #include "Look.hpp"
 #include "Registry.hpp"
 #include "ShortcutsDialog.hpp"
+#include "FormatDialog.hpp"
+#include "UDisks.hpp"
+#include "model/Format.hpp"
 #include "model/Look.hpp"
+#include "model/Busy.hpp"
+#include "model/Probe.hpp"
 
 #include <gdkmm/clipboard.h>
+#include <gtkmm/alertdialog.h>
 #include <giomm/appinfo.h>
 #include <glibmm/convert.h>
+#include <glibmm/main.h>
+
+#include <cstdlib>
 
 // Shell_handlers.cpp -- HANDLERS: what a user action does.
 
@@ -25,6 +34,7 @@ std::string role_words(const std::string& id) {
 
 void Shell::on_refresh() {  // handler
     read_drives();
+    if (m_page == "probe") on_probe();
 }
 
 // Show a page and wear its colours: the window carries .page-<id> (the
@@ -48,6 +58,14 @@ void Shell::on_nav(const std::string& id) {  // handler
             if (auto* row = dynamic_cast<Gtk::ListBoxRow*>(w); row && row->get_name() == Glib::ustring(id) &&
                                                                !row->is_selected())
                 m_nav.select_row(*row);
+    }
+    // The probe looks again by itself while it shows (a stick that never
+    // becomes a drive sends UDisks2 nothing, so there is no signal to wait for).
+    if (id == "probe" && m_page != "probe") {
+        on_probe();
+        m_probe_timer = Glib::signal_timeout().connect([this] { probe_tick(); return true; }, 2000);
+    } else if (id != "probe") {
+        m_probe_timer.disconnect();
     }
     m_page = id;
 }
@@ -76,6 +94,30 @@ void Shell::on_drives_menu(DrivesPage::Target t, Gtk::Widget& at, double x, doub
         auto open = Gio::Menu::create();
         open->append("Open in Files", "part.open");
         m_part_model->append_section(open);
+    }
+    // Mount / unmount: removable drives only (the same rule as formatting --
+    // unmounting /boot from here helps nobody).
+    if (s && model::refuse(*d, m_drives.show_loops()).empty())
+        if (const model::Volume* fsv = model::mountable(s->vol)) {
+            auto mnt = Gio::Menu::create();
+            if (fsv->mounts.empty()) mnt->append("Mount", "part.mount");
+            else {
+                mnt->append("Unmount", "part.unmount");
+                mnt->append("Force unmount\u2026", "part.force-unmount");
+            }
+            m_part_model->append_section(mnt);
+        }
+    if (!s) {
+        auto fold = Gio::Menu::create();
+        fold->append(m_drives.folded(t.drive) ? "Unfold" : "Fold to one line", "part.fold");
+        fold->append("Fold all drives", "part.fold-all");
+        fold->append("Unfold all drives", "part.unfold-all");
+        m_part_model->append_section(fold);
+    }
+    if (model::refuse(*d, m_drives.show_loops()).empty()) {
+        auto fmt = Gio::Menu::create();
+        fmt->append("Format drive\u2026", "part.format");
+        m_part_model->append_section(fmt);
     }
     if (m_part_model->get_n_items() == 0) {
         auto none = Gio::Menu::create();
@@ -113,6 +155,116 @@ void Shell::on_part_open() {  // handler
     } catch (const Glib::Error& e) {
         if (auto lg = log::get(log::Area::Shell)) lg->warn("couldn't open {}: {}", m, e.what());
     }
+}
+
+void Shell::on_drives_action(const std::string& a, DrivesPage::Target t) {  // handler
+    m_menu_target = t;
+    if (a == "format")         on_format(t.drive);
+    else if (a == "open")      on_part_open();
+    else if (a == "copy-uuid") on_part_copy("uuid");
+    else if (a == "copy-path") on_part_copy("path");
+    else if (a == "mount")     on_mount();
+    else if (a == "unmount")   on_unmount(false);
+    else if (a == "force-unmount") on_unmount(true);
+}
+
+// ── mount / unmount (s003c) ────────────────────────────────────────────────
+
+void Shell::on_mount() {  // handler
+    const model::Drive* d = m_drives.drive(m_menu_target.drive);
+    const model::Segment* s = m_drives.segment(m_menu_target);
+    if (!d || !s || !model::refuse(*d, m_drives.show_loops()).empty()) return;
+    const model::Volume* v = model::mountable(s->vol);
+    if (!v || !v->mounts.empty()) return;
+    if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+    m_udisks->mount(v->name, [this, name = v->name](std::string error, std::string where) {
+        if (!error.empty()) {
+            auto a = Gtk::AlertDialog::create("Couldn't mount " + name);
+            a->set_detail(error);
+            a->show(*this);
+        }
+        queue_read_drives();
+    });
+}
+
+void Shell::on_unmount(bool force) {  // handler
+    const model::Drive* d = m_drives.drive(m_menu_target.drive);
+    const model::Segment* s = m_drives.segment(m_menu_target);
+    if (!d || !s || !model::refuse(*d, m_drives.show_loops()).empty()) return;
+    const model::Volume* v = model::mountable(s->vol);
+    if (!v || v->mounts.empty()) return;
+    if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+    const std::string name = v->name;
+    auto go = [this, name, force] {
+        m_udisks->unmount(name, force, [this, name](std::string error, int) {
+            if (!error.empty()) unmount_failed(name, error);
+            queue_read_drives();
+        });
+    };
+    if (!force) { go(); return; }
+    // Force: say what it costs first, every time.
+    auto a = Gtk::AlertDialog::create("Force unmount " + name + "?");
+    a->set_detail(model::force_unmount_warning());
+    a->set_buttons({"Cancel", "Force unmount"});
+    a->set_cancel_button(0);
+    a->set_default_button(0);
+    a->choose(*this, [a, go](Glib::RefPtr<Gio::AsyncResult>& r) {
+        try { if (a->choose_finish(r) == 1) go(); } catch (const Glib::Error&) {}
+    });
+}
+
+// Linux said busy (or no): name who holds it, offer Force.
+void Shell::unmount_failed(const std::string& name, const std::string& error) {  // handler
+    std::vector<std::string> mounts, devs;
+    for (int i = 0; const model::Drive* d = m_drives.drive(i); ++i) {
+        std::function<void(const model::Volume&)> walk = [&](const model::Volume& v) {
+            if (v.name == name) {
+                mounts = model::mount_points_under(v);
+                devs = model::device_paths_under(v);
+            }
+            for (const auto& c : v.children) walk(c);
+        };
+        walk(d->dev);
+    }
+    const auto busy = model::find_holders(mounts, devs);
+    if (auto lg = log::get(log::Area::Io))
+        for (const auto& h : busy.holders) lg->info("busy: {} ({}) {}", h.name, h.pid, h.how);
+    auto a = Gtk::AlertDialog::create("Couldn't unmount " + name);
+    a->set_detail(error + "\n\n" + model::busy_words(busy) + "\n\nForce unmount: " +
+                  model::force_unmount_warning());
+    a->set_buttons({"Close", "Force unmount"});
+    a->set_cancel_button(0);
+    a->set_default_button(0);
+    a->choose(*this, [this, a, name](Glib::RefPtr<Gio::AsyncResult>& r) {
+        try {
+            if (a->choose_finish(r) != 1) return;
+        } catch (const Glib::Error&) { return; }
+        m_udisks->unmount(name, true, [this, name](std::string error, int) {
+            if (!error.empty()) {
+                auto b = Gtk::AlertDialog::create("Couldn't force unmount " + name);
+                b->set_detail(error);
+                b->show(*this);
+            }
+            queue_read_drives();
+        });
+    });
+}
+
+// The dialog checks nothing the model hasn't: refuse() is asked again here,
+// so a menu or button that slipped through still can't open it.
+void Shell::on_format(int index) {  // handler
+    const model::Drive* d = m_drives.drive(index);
+    if (!d) return;
+    if (auto why = model::refuse(*d, m_drives.show_loops()); !why.empty()) {
+        if (auto lg = log::get(log::Area::Shell)) lg->warn("format {} refused: {}", d->dev.path, why);
+        return;
+    }
+    if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+    m_format = std::make_unique<FormatDialog>(*this, m_theme, *m_udisks, *d);
+    // The watch re-reads as UDisks2 reports the new table; this is the
+    // belt to its braces (no UDisks2 signals -> still a fresh map).
+    m_format->signal_done().connect([this] { queue_read_drives(); });
+    m_format->present();
 }
 
 // ── colours: every change is one step through the journal ──────────────────
@@ -203,6 +355,47 @@ void Shell::on_about() {  // handler
 void Shell::on_shortcuts() {  // handler
     if (!m_shortcuts) m_shortcuts = std::make_unique<ShortcutsDialog>();
     m_shortcuts->show(*this);
+}
+
+// ── the USB probe ──────────────────────────────────────────────────────────
+
+void Shell::on_probe() {  // handler
+    const char* root = std::getenv("WHIP_SYS_ROOT");   // a fake sysfs, for testing
+    auto found = model::probe_usb(root && *root ? root : "/sys");
+    std::string note;
+    std::string log = read_kernel_log(note);
+    m_probe_sig = model::probe_signature(found);
+    if (auto lg = log::get(log::Area::Drives)) {
+        lg->info("probe: {} USB storage device(s){}", found.size(), note.empty() ? "" : " -- " + note);
+        for (const auto& u : found)
+            lg->info("probe: {} {} -> {}", u.port, model::usb_title(u), model::verdict(u).headline);
+    }
+    const std::string sys = root && *root ? root : "/sys";
+    std::string hint = model::error_hint(model::usb_errors(log), found,
+                                         [&](const std::string& bus) { return model::usb_controller(sys, bus); });
+    if (auto lg = log::get(log::Area::Drives); lg && !hint.empty()) lg->info("probe: {}", hint);
+    // What is on each stick comes from the Drives reading (lsblk), not sysfs.
+    model::FormatMap formats;
+    for (int i = 0; const model::Drive* d = m_drives.drive(i); ++i)
+        formats.emplace_back(d->dev.name, model::format_lines(*d));
+    m_probe.show(std::move(found), std::move(log), std::move(note), std::move(hint), std::move(formats));
+}
+
+void Shell::on_probe_menu(int i, Gtk::Widget& at, double x, double y) {  // handler
+    if (i < 0 || i >= int(m_probe.found().size())) return;
+    m_probe_target = i;
+    const bool works = model::verdict(m_probe.found()[std::size_t(i)]).health == model::Health::Works;
+    if (auto a = std::dynamic_pointer_cast<Gio::SimpleAction>(m_probe_actions->lookup_action("drives")))
+        a->set_enabled(works);
+    popup(m_probe_menu, at, x, y);
+}
+
+void Shell::on_probe_copy(int i) {  // handler
+    const auto& all = m_probe.found();
+    if (i >= 0 && i < int(all.size()))
+        copy_text(model::probe_report_one(all[std::size_t(i)], m_probe.log(), m_probe.formats()));
+    else copy_text(model::probe_report(all, m_probe.log(), m_probe.log_note(), m_probe.formats()) +
+                   (m_probe.hint().empty() ? "" : "    Where: " + m_probe.hint() + "\n"));
 }
 
 }  // namespace whip

@@ -53,6 +53,8 @@ std::vector<Role> build_roles() {
     out.push_back({"fs.vfat",  G, "FAT (EFI, USB sticks)", must("#fbbf24")});
     out.push_back({"fs.ntfs",  G, "NTFS",                 must("#60a5fa")});
     out.push_back({"fs.exfat", G, "exFAT",                must("#fb923c")});
+    out.push_back({"fs.f2fs",  G, "F2FS",                 must("#34d399")});
+    out.push_back({"fs.apfs",  G, "APFS / HFS+ (Apple)",  must("#cbd5e1")});
     out.push_back({"fs.swap",  G, "Swap",                 must("#f87171")});
     out.push_back({"fs.luks",  G, "Encrypted (LUKS)",     must("#e84ca6")});
     out.push_back({"fs.lvm",   G, "LVM",                  must("#a3e635")});
@@ -210,6 +212,9 @@ std::string theme_css(const Theme& t, const std::vector<std::string>& pages) {
         css += w + " button.act {\n  background-image: linear-gradient(160deg, " +
                to_hex(mix(accent, white, 0.45)) + " 0%, " + to_hex(mix(accent, black, 0.15)) +
                " 100%);\n  box-shadow: 0 6px 22px " + rgba(glow, 0.35) + ";\n}\n";
+        // A button that destroys data is red on every page, whatever the theme.
+        css += w + " button.act.destructive-action {\n  background-image: linear-gradient(160deg, "
+               "#fca5a5 0%, #dc2626 100%);\n  box-shadow: 0 6px 22px rgba(248,113,113,0.35);\n}\n";
         css += w + " .accent-text { color: " + to_hex(mix(accent, white, 0.35)) + "; }\n";
     }
     return css;

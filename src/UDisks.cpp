@@ -1,0 +1,185 @@
+#include "UDisks.hpp"
+#include "Log.hpp"
+
+#include <glibmm/variant.h>
+
+#include <map>
+
+namespace whip {
+
+namespace {
+
+constexpr const char* kName = "org.freedesktop.UDisks2";
+constexpr int kLongTimeout = 30 * 60 * 1000;   // a slow stick and mkfs.ntfs: be patient
+
+using VMap = std::map<Glib::ustring, Glib::VariantBase>;
+
+Glib::VariantBase s(const std::string& v) { return Glib::Variant<Glib::ustring>::create(v); }
+Glib::VariantBase t(std::uint64_t v)      { return Glib::Variant<guint64>::create(v); }
+Glib::VariantBase b(bool v)               { return Glib::Variant<bool>::create(v); }
+Glib::VariantBase m(const VMap& v)        { return Glib::Variant<VMap>::create(v); }
+
+Glib::VariantContainerBase tuple(const std::vector<Glib::VariantBase>& v) {
+    return Glib::VariantContainerBase::create_tuple(v);
+}
+
+// UDisks' errors read "GDBus.Error:org.freedesktop.UDisks2.Error.Failed: Error
+// creating ...": keep the human half.
+std::string human(const Glib::Error& e) {
+    std::string w = e.what();
+    if (auto at = w.find(": "); w.rfind("GDBus.Error:", 0) == 0 && at != std::string::npos)
+        w = w.substr(at + 2);
+    return w;
+}
+
+}  // namespace
+
+UDisks::~UDisks() {
+    if (m_bus)
+        for (guint id : m_subs) m_bus->signal_unsubscribe(id);
+}
+
+UDisks::UDisks() {
+    try {
+        m_bus = Gio::DBus::Connection::get_sync(Gio::DBus::BusType::SYSTEM);
+    } catch (const Glib::Error& e) {
+        m_error = "No system bus: " + std::string(e.what());
+        if (auto lg = log::get(log::Area::Io)) lg->error("{}", m_error);
+    }
+}
+
+bool UDisks::watch(std::function<void()> changed) {
+    if (!m_bus) return false;
+    auto slot = [changed](const Glib::RefPtr<Gio::DBus::Connection>&, const Glib::ustring&,
+                          const Glib::ustring& path, const Glib::ustring&, const Glib::ustring& member,
+                          const Glib::VariantContainerBase&) {
+        if (auto lg = log::get(log::Area::Io)) lg->debug("udisks signal: {} {}", member.raw(), path.raw());
+        changed();
+    };
+    for (const char* member : {"InterfacesAdded", "InterfacesRemoved"})
+        m_subs.push_back(m_bus->signal_subscribe(slot, kName, "org.freedesktop.DBus.ObjectManager",
+                                                 member, "/org/freedesktop/UDisks2"));
+    m_subs.push_back(m_bus->signal_subscribe(slot, kName, "org.freedesktop.DBus.Properties",
+                                             "PropertiesChanged"));
+    if (auto lg = log::get(log::Area::Io)) lg->info("watching UDisks2 for drives coming and going");
+    return true;
+}
+
+void UDisks::can_format(const std::string& type, CanFormatDone done) {
+    if (!m_bus) { done(false, ""); return; }
+    m_bus->call("/org/freedesktop/UDisks2/Manager", "org.freedesktop.UDisks2.Manager", "CanFormat",
+                tuple({s(type)}),
+                [this, type, done](Glib::RefPtr<Gio::AsyncResult>& r) {
+                    try {
+                        auto reply = m_bus->call_finish(r);
+                        Glib::VariantContainerBase inner;
+                        reply.get_child(inner, 0);   // (bs)
+                        Glib::Variant<bool> ok;
+                        Glib::Variant<Glib::ustring> bin;
+                        inner.get_child(ok, 0);
+                        inner.get_child(bin, 1);
+                        done(ok.get(), bin.get());
+                    } catch (const Glib::Error& e) {
+                        if (auto lg = log::get(log::Area::Io)) lg->warn("CanFormat {}: {}", type, e.what());
+                        done(false, "");
+                    }
+                },
+                kName, 10000);
+}
+
+void UDisks::mount(const std::string& block, MountDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, ""); return; }
+    if (auto lg = log::get(log::Area::Io)) lg->info("udisks: Filesystem.Mount on {}", block);
+    m_bus->call(model::udisks_block_path(block), "org.freedesktop.UDisks2.Filesystem", "Mount",
+                tuple({m(VMap{})}),
+                [this, block, done](Glib::RefPtr<Gio::AsyncResult>& r) {
+                    try {
+                        auto reply = m_bus->call_finish(r);
+                        Glib::Variant<Glib::ustring> where;
+                        reply.get_child(where, 0);
+                        if (auto lg = log::get(log::Area::Io)) lg->info("mounted {} at {}", block, where.get().raw());
+                        done("", where.get());
+                    } catch (const Glib::Error& e) {
+                        if (auto lg = log::get(log::Area::Io)) lg->error("udisks: Mount {} failed: {}", block, e.what());
+                        done(human(e), "");
+                    }
+                },
+                kName, kLongTimeout, Gio::DBus::CallFlags::ALLOW_INTERACTIVE_AUTHORIZATION);
+}
+
+void UDisks::unmount(const std::string& block, bool force, JobDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, 0); return; }
+    auto calls = std::make_shared<std::vector<Call>>();
+    VMap opts;
+    if (force) opts["force"] = b(true);
+    calls->push_back({model::udisks_block_path(block), "org.freedesktop.UDisks2.Filesystem", "Unmount",
+                      tuple({m(opts)})});
+    if (auto lg = log::get(log::Area::Io)) lg->info("unmount {}{}", block, force ? " (force)" : "");
+    run(calls, 0, [](int) {}, std::move(done));
+}
+
+void UDisks::format_drive(const model::Drive& d, const model::FormatPlan& plan,
+                          StepBegun begun, JobDone done, bool force) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, 0); return; }
+    const model::FormatChoice* c = model::find_choice(plan.fs);
+    if (!c) { done("Unknown format \"" + plan.fs + "\".", 0); return; }
+
+    auto calls = std::make_shared<std::vector<Call>>();
+    // 1. Unmount what is mounted, deepest first (model::mounted_volumes).
+    for (const auto& dev : model::mounted_volumes(d)) {
+        const std::string name = dev.substr(dev.rfind('/') + 1);
+        VMap uo;
+        if (force) uo["force"] = b(true);
+        calls->push_back({model::udisks_block_path(name), "org.freedesktop.UDisks2.Filesystem",
+                          "Unmount", tuple({m(uo)})});
+    }
+    // 2. A new MBR table. tear-down: lock LUKS / deactivate LVM on the way.
+    const std::string drive = model::udisks_block_path(plan.drive_name);
+    calls->push_back({drive, "org.freedesktop.UDisks2.Block", "Format",
+                      tuple({s("dos"), m(VMap{{"tear-down", b(true)}})})});
+    // 3. One partition from 1 MiB to the end, formatted. Linux formats are
+    //    handed to the user (take-ownership) so a stick is writable without sudo.
+    VMap fopts{{"label", s(plan.label)}};
+    if (c->mbr_type == "0x83") fopts["take-ownership"] = b(true);
+    calls->push_back({drive, "org.freedesktop.UDisks2.PartitionTable", "CreatePartitionAndFormat",
+                      tuple({t(1024ull * 1024ull), t(0), s(c->mbr_type), s(""), m(VMap{}),
+                             s(c->id), m(fopts)})});
+
+    if (auto lg = log::get(log::Area::Io))
+        lg->info("format {}: {} as {} \"{}\" ({} call(s))", plan.drive_path, d.model, c->id,
+                 plan.label, calls->size());
+    run(calls, 0, std::move(begun), std::move(done));
+}
+
+void UDisks::run(std::shared_ptr<std::vector<Call>> calls, std::size_t i,
+                 StepBegun begun, JobDone done) {
+    if (i >= calls->size()) {
+        if (auto lg = log::get(log::Area::Io)) lg->info("udisks: job done");
+        done("", -1);
+        return;
+    }
+    begun(int(i));
+    const Call& c = (*calls)[i];
+    if (auto lg = log::get(log::Area::Io)) lg->info("udisks: {}.{} on {}", c.iface, c.method, c.path);
+    m_bus->call(c.path, c.iface, c.method, c.args,
+                [this, calls, i, begun, done](Glib::RefPtr<Gio::AsyncResult>& r) {
+                    try {
+                        m_bus->call_finish(r);
+                    } catch (const Glib::Error& e) {
+                        const auto& c = (*calls)[i];
+                        // Already unmounted (a retry after a partial unmount): that's the goal.
+                        if (c.method == "Unmount" && std::string(e.what()).find("NotMounted") != std::string::npos) {
+                            run(calls, i + 1, begun, done);
+                            return;
+                        }
+                        if (auto lg = log::get(log::Area::Io))
+                            lg->error("udisks: {} failed: {}", c.method, e.what());
+                        done(human(e), int(i));
+                        return;
+                    }
+                    run(calls, i + 1, begun, done);
+                },
+                kName, kLongTimeout, Gio::DBus::CallFlags::ALLOW_INTERACTIVE_AUTHORIZATION);
+}
+
+}  // namespace whip

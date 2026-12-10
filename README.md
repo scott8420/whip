@@ -17,7 +17,7 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
 ./install.sh              # into ~/.local, with a desktop entry (--uninstall to remove)
 ```
 
-## What it does today (s001)
+## What it does today (s003)
 
 - **Drives**: one card per drive -- model, bus, size, partition table -- and a
   glassy map of its partitions, sized by size, coloured by filesystem, the
@@ -28,6 +28,17 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
   gradient and buttons, each filesystem on the map. Right-click a row to
   reset, copy or paste a colour. Ctrl+Z undoes any change. Saved in
   `~/.config/whip/colours.json`.
+- **Details**: click any drive or partition and the right-hand panel explains
+  it in plain words: what it is, its filesystem, what you can do. The Mac's
+  own drive on Apple Silicon gets a red warning, and Whip won't change it.
+- **Format a USB drive**: exFAT, FAT32, NTFS, ext4, Btrfs, XFS or F2FS, each
+  explained, with the drive before and after, through UDisks2.
+- **USB probe** (Alt+2): every USB stick Linux has seen, even one that never
+  became a drive, with a verdict in plain words, what to try, its speed, and
+  the kernel's own lines about it. Sticks that fail at the plug show under
+  "Plugged in but never answered". Copy report gives text to paste.
+- **Fold** a drive card to one line with its arrow (or right-click -> Fold
+  all drives); Whip remembers, per drive, in `~/.config/whip/view.json`.
 
 ## Handy switches
 
@@ -35,6 +46,9 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
 |---|---|
 | `WHIP_LOOK=0 ./build/whip` | the plain GTK shell instead of the look |
 | `WHIP_LSBLK_FILE=tests/fixtures/lsblk-desk.json ./build/whip` | show a saved `lsblk -J -b -o ...` instead of this machine's drives |
+| `WHIP_SHOW_LOOP=1 ./build/whip` | show loop devices and allow formatting them (a file posing as a USB stick) |
+| `WHIP_SYS_ROOT=/some/fake/sys ./build/whip` | the USB probe reads a fake sysfs tree instead of `/sys` |
+| `WHIP_KLOG_FILE=log.txt ./build/whip` | the USB probe reads this file as the kernel log |
 | Ctrl+Shift+D | dump the widget registry to the log |
 
 ## Layout

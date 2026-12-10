@@ -13,18 +13,26 @@
 //   cmake --build build --target whip_selftest && ./build/whip_selftest
 
 #include "model/Drives.hpp"
+#include "model/Format.hpp"
+#include "model/Help.hpp"
 #include "model/Look.hpp"
+#include "model/Busy.hpp"
+#include "model/Probe.hpp"
+#include "model/View.hpp"
 #include "model/Shortcuts.hpp"
 #include "model/Theme.hpp"
 #include "model/Undo.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 namespace model = whip::model;
 
@@ -244,7 +252,7 @@ void test_theme() {
     }
     check("roles: every page has four, defaulting to its tint", pages_ok);
     bool fs_ok = true;
-    for (const char* k : {"ext4", "btrfs", "xfs", "vfat", "ntfs", "exfat", "swap", "luks", "lvm", "other", "free"})
+    for (const char* k : {"ext4", "btrfs", "xfs", "vfat", "ntfs", "exfat", "f2fs", "apfs", "swap", "luks", "lvm", "other", "free"})
         fs_ok = fs_ok && model::find_role(std::string("fs.") + k);
     check("roles: one per drive-map colour key", fs_ok);
 
@@ -353,6 +361,130 @@ void test_look() {
                   model::find_role("page." + e.id + ".top") != nullptr);
 }
 
+void test_help() {
+    for (const char* t : {"ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs", "swap", "crypto_LUKS",
+                          "LVM2_member", "apfs", "f2fs", "iso9660", ""}) {
+        const auto h = model::fs_help(t);
+        check(std::string("help: fs '") + t + "' explained", !h.name.empty() && h.what.size() > 20, h.name);
+    }
+    for (const auto& c : model::format_choices())
+        check("help: format '" + c.id + "' explained",
+              c.explain.size() > 40 && !c.limits.empty() && !c.fedora_pkg.empty() && c.label_max > 0);
+    check("help: unknown fs still has words", !model::fs_help("weirdfs").what.empty());
+    check("help: EFI explained", !model::part_type_help("EFI System").empty());
+
+    auto v = model::parse_lsblk(kLaptop);
+    if (v.size() == 3) {
+        const auto& nv = v[2];
+        check("help: the laptop drive holds the system", model::is_system(nv));
+        const auto f = model::drive_facts(nv);
+        check("help: drive facts lead with the model", !f.empty() && f[0].value == nv.model);
+        const auto segs = model::layout(nv);
+        const auto sf = model::segment_facts(nv, segs[2]);
+        bool unlocked = false, fs = false;
+        for (const auto& x : sf) {
+            if (x.label == "Unlocked as") unlocked = true;
+            if (x.label == "Filesystem" && x.value.find("Btrfs") != std::string::npos &&
+                x.value.find("LUKS") != std::string::npos) fs = true;
+        }
+        check("help: LUKS slice says where it is unlocked", unlocked);
+        check("help: LUKS slice names both layers", fs);
+        const auto notes = model::segment_notes(nv, segs[2]);
+        check("help: LUKS slice notes encryption and the system",
+              notes.size() >= 2 && notes[0].find("unlocked") != std::string::npos);
+        check("help: free slice explained", !model::segment_notes(nv, segs[3]).empty());
+    }
+}
+
+void test_mac() {
+    std::string err;
+    const auto text = slurp(std::string(WHIP_SOURCE_DIR) + "/tests/fixtures/lsblk-mac.json");
+    auto v = model::parse_lsblk(text, &err);
+    check("mac: fixture parses", v.size() == 4 && err.empty(), err);
+    if (v.size() != 4) return;
+    check("mac: the SSD is the Mac's boot drive", model::is_apple_boot_drive(v[0]));
+    check("mac: a big warning on it", model::apple_warning(v[0]).find("Don't") != std::string::npos);
+    check("mac: refused for format", !model::refuse(v[0]).empty());
+    check("mac: nvme0n2 is a helper", model::is_apple_helper(v[1]) && model::is_apple_helper(v[2]));
+    check("mac: helpers warned and refused", !model::apple_warning(v[1]).empty() &&
+                                            !model::refuse(v[1]).empty());
+    check("mac: the USB stick is not Apple's", !model::is_apple_boot_drive(v[3]) &&
+                                              model::apple_warning(v[3]).empty());
+    check("mac: the USB stick can be formatted", model::refuse(v[3]).empty(), model::refuse(v[3]));
+    const auto parts = v[0].partitions();
+    check("mac: seven partitions", parts.size() == 7);
+    if (parts.size() == 7) {
+        check("mac: iBoot role", model::apple_part_role(v[0], *parts[0]).find("boot") != std::string::npos);
+        check("mac: macOS role", model::apple_part_role(v[0], *parts[1]).rfind("macOS", 0) == 0);
+        check("mac: Asahi stub role", model::apple_part_role(v[0], *parts[2]).find("Asahi") != std::string::npos);
+        check("mac: recovery role", model::apple_part_role(v[0], *parts[6]).find("Recovery") != std::string::npos);
+        check("mac: Fedora root role", model::apple_part_role(v[0], *parts[5]).find("Fedora") != std::string::npos);
+    }
+    check("mac: apfs has its own colour", model::colour_key(*parts[0]) == "apfs");
+    check("mac: a laptop's NVMe is not Apple's", !model::is_apple_boot_drive(model::parse_lsblk(kLaptop)[2]));
+}
+
+void test_format() {
+    const auto& ch = model::format_choices();
+    check("format: seven choices", ch.size() == 7);
+    check("format: exFAT first and recommended", ch[0].id == "exfat" && ch[0].recommended &&
+              std::count_if(ch.begin(), ch.end(), [](auto& c) { return c.recommended; }) == 1);
+    for (const char* id : {"exfat", "vfat", "ntfs", "ext4", "btrfs", "xfs", "f2fs"})
+        check(std::string("format: offers ") + id, model::find_choice(id) != nullptr);
+    check("format: no bcachefs", model::find_choice("bcachefs") == nullptr);
+
+    const auto* fat = model::find_choice("vfat");
+    const auto* ex = model::find_choice("exfat");
+    const auto* e4 = model::find_choice("ext4");
+    check("label: FAT upper-cases, drops punctuation, 11 max",
+          model::clean_label(*fat, " my.stick:2024 photos ") == "MYSTICK2024", model::clean_label(*fat, " my.stick:2024 photos "));
+    check("label: exFAT keeps case and dots", model::clean_label(*ex, "Scott's.USB") == "Scott's.USB");
+    check("label: exFAT drops slashes", model::clean_label(*ex, "a/b\\c") == "abc", model::clean_label(*ex, "a/b\\c"));
+    check("label: ext4 cut at 16 bytes", model::clean_label(*e4, "abcdefghijklmnopqrstuvwxyz").size() == 16);
+    check("label: no split UTF-8", model::clean_label(*e4, "aaaaaaaaaaaaaaa\u00e9").size() == 15,
+          std::to_string(model::clean_label(*e4, "aaaaaaaaaaaaaaa\u00e9").size()));
+
+    auto v = model::parse_lsblk(kOldLsblk);
+    check("format: old-lsblk stick is formattable", v.size() == 1 && model::refuse(v[0]).empty());
+    if (v.size() == 1) {
+        const auto& d = v[0];
+        auto plan = model::make_plan(d, *ex, "Backup");
+        check("plan: drive and label", plan.drive_path == "/dev/sdb" && plan.label == "Backup" && plan.fs == "exfat");
+        const auto lost = model::erases(d);
+        check("plan: says what is lost", lost.size() == 1 && lost[0].find("STICK") != std::string::npos, lost.empty() ? "" : lost[0]);
+        const auto after = model::preview(d, plan);
+        const auto segs = model::layout(after);
+        check("preview: one partition, MBR", after.pttype == "dos" && kinds(segs) == "P");
+        check("preview: starts at 1 MiB, runs to the end",
+              segs.size() == 1 && segs[0].offset == 1048576 && segs[0].offset + segs[0].size == d.dev.size);
+        check("preview: named sdb1, exfat, labelled",
+              segs.size() == 1 && segs[0].vol->name == "sdb1" && segs[0].vol->fstype == "exfat" &&
+                  segs[0].vol->label == "Backup");
+        const auto st = model::steps(d, plan);
+        check("steps: unmount, table, partition", st.size() == 3 && st[0].rfind("Unmount /dev/sdb1", 0) == 0, st.empty() ? "" : st[0]);
+        check("steps: one per UDisks call", model::mounted_volumes(d).size() + 2 == st.size());
+    }
+    check("format: system drive refused", !model::refuse(model::parse_lsblk(kLaptop)[2]).empty());
+    auto odd = model::parse_lsblk(kOdd);
+    if (odd.size() == 4) {
+        check("format: internal SATA refused", !model::refuse(odd[1]).empty());
+        check("format: optical refused", !model::refuse(odd[3]).empty());
+        check("format: removable whole-disk camera card allowed", model::refuse(odd[0]).empty());
+        check("preview: nvme-style names get p1", true);
+    }
+    auto loop = model::parse_lsblk(R"({"blockdevices":[{"name":"loop0","path":"/dev/loop0","type":"loop","size":67108864}]})");
+    check("format: a loop is refused, unless the bench is on",
+          !model::refuse(loop[0]).empty() && model::refuse(loop[0], true).empty());
+    check("format: loop hidden unless asked", !model::shown(loop[0]) && model::shown(loop[0], true));
+    check("hidden: says why", model::hidden_why(loop[0]).find("loop") != std::string::npos &&
+                              model::hidden_why(loop[0], true).empty());
+    check("format: XFS too small for a 64 MB stick", !model::too_small(loop[0], *model::find_choice("xfs")).empty());
+    check("format: exFAT fits it", model::too_small(loop[0], *ex).empty());
+
+    check("udisks: plain name", model::udisks_block_path("sdb") == "/org/freedesktop/UDisks2/block_devices/sdb");
+    check("udisks: escaped name", model::udisks_block_path("dm-0") == "/org/freedesktop/UDisks2/block_devices/dm_2d0");
+}
+
 void test_keys() {
     const auto c = model::find_accel_collisions();
     std::string all;
@@ -368,6 +500,219 @@ void test_keys() {
     check("keys: format", model::format_accel("<Ctrl><Shift>d") == "Ctrl+Shift+D");
 }
 
+// ── the USB probe, on fake sysfs trees ───────────────────────────────────────
+namespace fs = std::filesystem;
+void put(const fs::path& p, const std::string& text) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p) << text << "\n";
+}
+std::error_code& ec_ignore() { static std::error_code ec; return ec; }
+// One stick on `port`. disk: "" none; else the block name with `sectors`.
+void fake_stick(const fs::path& root, const std::string& port, const std::string& product,
+                bool driver, const std::string& disk, std::uint64_t sectors,
+                const std::string& speed = "480", const std::string& ver = " 2.10") {
+    const fs::path real = root / "devices/pci0000:00/0000:00:14.0/usb2" / port;
+    put(real / "idVendor", "0781");
+    put(real / "idProduct", "5583");
+    put(real / "manufacturer", "SanDisk");
+    put(real / "product", product);
+    put(real / "serial", "SER" + port);
+    put(real / "speed", speed);
+    put(real / "version", ver);
+    const std::string iface = port + ":1.0";
+    const fs::path ri = real / iface;
+    put(ri / "bInterfaceClass", "08");
+    put(ri / "bInterfaceProtocol", "50");
+    fs::create_directories(root / "bus/usb/drivers/usb-storage");
+    if (driver) fs::create_directory_symlink(root / "bus/usb/drivers/usb-storage", ri / "driver");
+    fs::create_directories(ri / "host4");
+    fs::create_directories(root / "bus/usb/devices");
+    fs::create_directory_symlink(real, root / "bus/usb/devices" / port);
+    const fs::path hubdir = root / "devices/pci0000:00/0000:00:14.0/usb2";
+    if (!fs::exists(root / "bus/usb/devices/usb2", ec_ignore()))
+        fs::create_directory_symlink(hubdir, root / "bus/usb/devices/usb2");
+    fs::create_directory_symlink(ri, root / "bus/usb/devices" / iface);
+    if (!disk.empty()) {
+        const fs::path bd = ri / "host4/target4:0:0/4:0:0:0/block" / disk;
+        put(bd / "size", std::to_string(sectors));
+        put(bd / "removable", "1");
+        put(bd / "device/vendor", "SanDisk ");
+        put(bd / "device/model", "Ultra Fit       ");
+        fs::create_directories(root / "block");
+        fs::create_directory_symlink(bd, root / "block" / disk);
+    }
+}
+
+void test_probe() {
+    const fs::path root = fs::temp_directory_path() / ("whip-probe-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    check("probe: no sysfs, no devices", model::probe_usb((root / "none").string()).empty());
+
+    fake_stick(root, "2-1", "Good", true, "sdb", 60088320);           // ~30.8 GB
+    fake_stick(root, "2-2", "Dead", true, "", 0);                       // no disk
+    fake_stick(root, "2-3", "Empty", true, "sdc", 0);                   // 0 bytes
+    fake_stick(root, "2-4", "Orphan", false, "", 0, "12", " 2.00");     // no driver, 12 Mb/s
+    fake_stick(root, "3-1", "Fast", true, "sdd", 2048, "480", " 3.20"); // USB 3 at USB 2 speed
+    // A hub interface (class 09) is not storage.
+    put(root / "devices/hub/3-0:1.0/bInterfaceClass", "09");
+    fs::create_directory_symlink(root / "devices/hub/3-0:1.0", root / "bus/usb/devices/3-0:1.0");
+    // A non-USB disk.
+    put(root / "devices/pci0000:00/virtio/block/vda/size", "100");
+    fs::create_directory_symlink(root / "devices/pci0000:00/virtio/block/vda", root / "block/vda");
+
+    const auto all = model::probe_usb(root.string());
+    check("probe: five sticks, hub skipped", all.size() == 5, std::to_string(all.size()));
+    if (all.size() == 5) {
+        const auto& g = all[0];
+        check("probe: sorted by port", g.port == "2-1" && all[4].port == "3-1");
+        check("probe: ids + words", g.vendor_id == "0781" && g.product == "Good" && g.speed_mbps == 480);
+        check("probe: driver name", g.driver == "usb-storage", g.driver);
+        check("probe: scsi host", g.scsi_host == 4);
+        check("probe: block + size", g.block == "sdb" && g.block_size == 60088320ull * 512ull,
+              g.block + " " + std::to_string(g.block_size));
+        check("probe: scsi model trimmed", g.scsi_model == "Ultra Fit", "[" + g.scsi_model + "]");
+        check("probe: works", model::verdict(g).health == model::Health::Works);
+        check("probe: works says /dev/sdb", model::verdict(g).explain.find("/dev/sdb") != std::string::npos);
+        check("probe: title", model::usb_title(g) == "SanDisk Good", model::usb_title(g));
+        check("probe: no disk", model::verdict(all[1]).health == model::Health::NoDisk);
+        check("probe: zero bytes", model::verdict(all[2]).health == model::Health::NoMedium);
+        check("probe: no driver", model::verdict(all[3]).health == model::Health::NoDriver);
+        check("probe: 12 Mb/s note", !model::speed_note(all[3]).empty());
+        check("probe: usb3 at 480 note", model::speed_note(all[4]).find("USB 2 speed") != std::string::npos);
+        check("probe: no note when fine", model::speed_note(g).empty());
+        const std::string rep = model::probe_report(all, "", "kernel log not readable");
+        check("probe: report names every stick", rep.find("SanDisk Dead") != std::string::npos &&
+              rep.find("No disk appeared") != std::string::npos && rep.find("not readable") != std::string::npos);
+        check("probe: signature changes with size", model::probe_signature(all) != [&] {
+              auto c = all; c[0].block_size = 0; return model::probe_signature(c); }());
+        check("probe: controller above the root hub", g.controller.find("0000:00:14.0") != std::string::npos &&
+              g.controller.find("usb2") == std::string::npos, g.controller);
+        check("probe: speed words", model::speed_words(5000) == "USB 3 (5 Gb/s)");
+    }
+    fs::remove_all(root);
+
+    // The kernel log: only this stick's lines, since its last connect.
+    model::UsbStorage u;
+    u.port = "2-2"; u.iface = "2-2:1.0"; u.scsi_host = 4; u.block = "";
+    const std::string log =
+        "kernel: usb 2-2: new high-speed USB device number 3 using xhci_hcd\n"
+        "kernel: usb 2-2: USB disconnect, device number 3\n"
+        "kernel: usb 2-1: new high-speed USB device number 4 using xhci_hcd\n"
+        "kernel: usb 2-2: new high-speed USB device number 5 using xhci_hcd\n"
+        "kernel: usb 2-2: Product: Dead\n"
+        "kernel: usb-storage 2-2:1.0: USB Mass Storage device detected\n"
+        "kernel: scsi host4: usb-storage 2-2:1.0\n"
+        "kernel: usb 2-22: new high-speed USB device number 9 using xhci_hcd\n"
+        "kernel: sd 4:0:0:0: [sdz] Read Capacity(10) failed\n"
+        "kernel: sd 5:0:0:0: [sdy] unrelated\n";
+    const auto k = model::kernel_lines(log, u);
+    check("klog: since last connect, this stick only", k.size() == 5, std::to_string(k.size()));
+    check("klog: starts at the reconnect", !k.empty() && k[0].find("number 5") != std::string::npos);
+    check("klog: other ports left out", std::none_of(k.begin(), k.end(), [](const std::string& l) {
+              return l.find("2-22") != std::string::npos || l.find("2-1:") != std::string::npos; }));
+    const std::string bad =
+        "kernel: usb 3-1: new high-speed USB device number 7 using xhci-hcd\n"
+        "kernel: usb 3-1: device descriptor read/64, error -71\n"
+        "kernel: usb usb3-port1: unable to enumerate USB device\n"
+        "kernel: sd 4:0:0:0: [sdb] Attached SCSI removable disk\n"
+        "kernel: usb 2-1: Product: Fine\n";
+    const auto e = model::usb_errors(bad);
+    check("usb errors: the failed plug-ins only", e.size() == 2, std::to_string(e.size()));
+    check("usb errors: in the report", model::probe_report({}, bad, "").find("never answered") != std::string::npos);
+    check("usb errors: none in a clean log", model::usb_errors(log).empty());
+    check("usb errors: ports", model::error_ports(e) == std::vector<std::string>{"3-1"}, "");
+    model::UsbStorage lexar;
+    lexar.port = "4-1"; lexar.iface = "4-1:1.0"; lexar.driver = "usb-storage"; lexar.block = "sda";
+    lexar.block_size = 61865984000ull; lexar.manufacturer = "Lexar"; lexar.product = "USB Flash Drive";
+    lexar.controller = "/sys/devices/platform/usbdrd0";
+    auto ctrl = [](const std::string& bus) {
+        return bus == "3" || bus == "4" ? std::string("/sys/devices/platform/usbdrd0")
+                                        : std::string("/sys/devices/platform/usbdrd1");
+    };
+    const auto same = model::error_hint(e, {lexar}, ctrl);
+    check("usb errors: same socket as a working stick", same.find("same socket") != std::string::npos &&
+          same.find("Lexar USB Flash Drive works on port 4-1") != std::string::npos, same);
+    lexar.controller = "/sys/devices/platform/usbdrd1";
+    const auto other = model::error_hint(e, {lexar}, ctrl);
+    check("usb errors: one socket, try another", other.find("different socket") != std::string::npos, other);
+    check("usb errors: no hint without errors", model::error_hint({}, {lexar}, ctrl).empty());
+    check("klog: keeps the last max", model::kernel_lines(log, u, 2).size() == 2);
+}
+
+void test_busy() {
+    const fs::path root = fs::temp_directory_path() / ("whip-proc-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    auto proc = [&](int pid, const std::string& comm, const std::string& cwd,
+                    std::vector<std::string> fds) {
+        const fs::path p = root / std::to_string(pid);
+        put(p / "comm", comm);
+        if (!cwd.empty()) fs::create_symlink(cwd, p / "cwd");
+        if (!cwd.empty()) {
+            fs::create_directories(p / "fd");
+            for (std::size_t i = 0; i < fds.size(); ++i) fs::create_symlink(fds[i], p / "fd" / std::to_string(i));
+        }
+    };
+    proc(100, "bash", "/run/media/scott/USB/photos", {"/dev/pts/0"});
+    proc(200, "nautilus", "/home/scott", {"/run/media/scott/USB"});
+    proc(300, "vlc", "/home/scott", {"/run/media/scott/USB/film.mkv (deleted)"});
+    proc(400, "dd", "/home/scott", {"/dev/sda1"});
+    proc(500, "bash", "/run/media/scott/USB2", {});            // a different mount, similar name
+    proc(600, "secret", "", {});                               // another user's: no links
+    put(root / "self/comm", "x");                              // not a pid
+    const auto r = model::find_holders({"/run/media/scott/USB"}, {"/dev/sda1"}, root.string());
+    check("busy: four holders", r.holders.size() == 4, std::to_string(r.holders.size()));
+    check("busy: unreadable counted", r.unreadable == 1, std::to_string(r.unreadable));
+    if (r.holders.size() == 4) {
+        check("busy: cwd", r.holders[0].how.find("working in the folder") != std::string::npos);
+        check("busy: the folder itself", r.holders[1].how.find("showing the folder") != std::string::npos);
+        check("busy: deleted file still counts", r.holders[2].how.find("film.mkv open") != std::string::npos,
+              r.holders[2].how);
+        check("busy: the device node", r.holders[3].how.find("device /dev/sda1") != std::string::npos);
+    }
+    const auto w = model::busy_words(r);
+    check("busy: words name Files", w.find("Files (nautilus), process 200") != std::string::npos, w);
+    check("busy: nobody, but hidden ones", model::busy_words({{}, 3}).find("sudo fuser") != std::string::npos);
+    check("busy: warning says data can be lost", model::force_unmount_warning().find("lost") != std::string::npos);
+    fs::remove_all(root);
+}
+
+void test_folds() {
+    model::Drive stick;
+    stick.dev.path = "/dev/sdb"; stick.dev.name = "sdb"; stick.serial = "ABC"; stick.tran = "usb";
+    model::Drive bare = stick;
+    bare.serial.clear();
+    check("folds: key by serial", model::fold_key(stick) == "serial:ABC");
+    check("folds: key by path", model::fold_key(bare) == "path:/dev/sdb");
+    model::Folds f;
+    check("folds: open by default", !f.folded(stick));
+    f.set(stick, true);
+    check("folds: remembered", f.folded(stick) && f.choices().size() == 1);
+    f.set(stick, false);
+    check("folds: back to default saves nothing", f.choices().empty());
+    f.set(stick, true);
+    model::Folds g;
+    check("folds: json round trip", g.from_json(f.to_json()) && g.folded(stick));
+    check("folds: broken file", !g.from_json("[nope", nullptr) && g.choices().empty());
+
+    const auto mac = model::parse_lsblk(slurp(std::string(WHIP_SOURCE_DIR) + "/tests/fixtures/lsblk-mac.json"));
+    int helpers = 0, open = 0;
+    for (const auto& d : mac) (model::fold_default(d) ? helpers : open)++;
+    for (const auto& d : mac) {
+        if (d.dev.name != "sda") continue;
+        const auto f = model::format_lines(d);
+        check("formats: the stick's partition", f.size() == 1 && f[0].find("sda1: ") == 0 &&
+              f[0].find("label \"USB\"") != std::string::npos &&
+              f[0].find("mounted at /run/media/scott/USB") != std::string::npos, f.empty() ? "" : f[0]);
+        model::UsbStorage u;
+        u.port = "2-1"; u.iface = "2-1:1.0"; u.block = "sda"; u.driver = "uas"; u.block_size = 1;
+        check("formats: in the report", model::probe_report_one(u, "", {{"sda", f}}).find("On it:") != std::string::npos);
+    }
+    model::Drive blank;
+    blank.dev.name = "sdc"; blank.dev.path = "/dev/sdc"; blank.dev.type = "disk";
+    check("formats: blank stick", model::format_lines(blank).at(0).find("Blank") == 0);
+    check("folds: Mac helper namespaces start folded", helpers == 2, std::to_string(helpers));
+}
+
 }  // namespace
 
 int main() {
@@ -375,7 +720,13 @@ int main() {
     test_drives();
     test_theme();
     test_look();
+    test_help();
+    test_mac();
+    test_format();
     test_keys();
+    test_probe();
+    test_folds();
+    test_busy();
     std::cout << "\n" << g_pass << " pass / " << g_fail << " fail\n";
     return g_fail == 0 ? 0 : 1;
 }

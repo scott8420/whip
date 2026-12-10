@@ -1,8 +1,10 @@
 #include "Shell.hpp"
+#include "Lsblk.hpp"
 #include "Log.hpp"
 #include "Look.hpp"
 #include "model/Drives.hpp"
 #include "model/Look.hpp"
+#include "model/Probe.hpp"
 
 #include <gdkmm/clipboard.h>
 #include <gdkmm/display.h>
@@ -12,6 +14,8 @@
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 #include <glibmm/spawn.h>
+#include <glibmm/main.h>
+#include "UDisks.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -37,20 +41,110 @@ void Shell::read_drives() {  // helper
         try { out = Glib::file_get_contents(f); }
         catch (const Glib::Error& e) { error = std::string("couldn't read ") + f + ": " + e.what(); }
         if (auto lg = log::get(log::Area::Drives)) lg->info("reading {} instead of lsblk", f);
-    } else try {
-        Glib::spawn_sync("", std::vector<std::string>{"lsblk", "-J", "-b", "-o", model::kLsblkColumns},
-                         Glib::SpawnFlags::SEARCH_PATH, {}, &out, &err, &status);
-        if (status != 0) error = "lsblk failed: " + (err.empty() ? "exit " + std::to_string(status) : err);
-    } catch (const Glib::Error& e) {
-        error = std::string("couldn't run lsblk: ") + e.what();
+    } else {
+        out = run_lsblk("", error);
     }
     std::vector<model::Drive> drives;
     if (error.empty()) drives = model::parse_lsblk(out, &error);
     if (auto lg = log::get(log::Area::Drives)) {
         if (error.empty()) lg->info("read {} block device(s)", drives.size());
         else               lg->error("{}", error);
+        // Every device, and why one is left out: the first thing to read
+        // when a drive doesn't appear.
+        for (const auto& d : drives) {
+            const auto why = model::hidden_why(d, m_drives.show_loops());
+            if (why.empty())
+                lg->info("  {} {} {} {} rm={} -> shown", d.dev.path, d.dev.type,
+                         model::human_size(d.dev.size), d.tran.empty() ? "-" : d.tran, d.removable);
+            else
+                lg->info("  {} -> hidden: {}", d.dev.path, why);
+        }
     }
     m_drives.show(std::move(drives), error);
+    // A format changes what is on a stick, not its USB facts: tell the probe.
+    if (m_page == "probe") on_probe();
+}
+
+// A plug-in is a burst of UDisks2 signals (the drive, its table, each
+// partition, the automount): wait for quiet, then read once.
+void Shell::queue_read_drives() {  // helper
+    m_reread.disconnect();
+    m_reread = Glib::signal_timeout().connect([this] {
+        if (auto lg = log::get(log::Area::Drives)) lg->info("UDisks2 reported a change: reading again");
+        read_drives();
+        return false;
+    }, 700);
+}
+
+// ── the kernel log, for the probe ──────────────────────────────────────────
+// journalctl -k (Fedora lets the desktop's first user read it), else dmesg.
+// WHIP_KLOG_FILE reads a file instead, for testing. `note` says why there is
+// no log, in words for the page.
+std::string Shell::read_kernel_log(std::string& note) const {  // helper
+    note.clear();
+    if (const char* f = std::getenv("WHIP_KLOG_FILE"); f && *f) {
+        try { return Glib::file_get_contents(f); } catch (const Glib::Error&) {}
+        note = std::string("Couldn't read ") + f + ".";
+        return {};
+    }
+    const std::vector<std::vector<std::string>> tries = {
+        {"journalctl", "-k", "-b", "--no-pager", "-o", "short", "-n", "3000"},
+        {"dmesg"},
+    };
+    for (const auto& argv : tries) {
+        std::string out, err;
+        int status = -1;
+        try {
+            Glib::spawn_sync("", argv, Glib::SpawnFlags::SEARCH_PATH, {}, &out, &err, &status);
+        } catch (const Glib::Error&) { continue; }
+        // journalctl without permission prints a hint and exits 0 with no
+        // kernel lines; count the lines that look like the kernel's.
+        if (status == 0 && out.find("kernel") != std::string::npos) return out;
+        if (status == 0 && argv[0] == "dmesg" && !out.empty()) return out;
+    }
+    note = "The kernel log isn't readable by your account, so the cards can't quote it "
+           "(in a terminal, `sudo dmesg | tail -40` shows it).";
+    return {};
+}
+
+void Shell::probe_tick() {  // helper
+    const char* root = std::getenv("WHIP_SYS_ROOT");
+    const auto now = model::probe_signature(model::probe_usb(root && *root ? root : "/sys"));
+    if (now != m_probe_sig) on_probe();
+}
+
+// ── which drive cards are folded ───────────────────────────────────────────
+std::string Shell::view_file() const {  // helper
+    return Glib::build_filename(Glib::get_user_config_dir(), "whip", "view.json");
+}
+
+void Shell::load_view() {  // helper
+    const std::string path = view_file();
+    if (!Glib::file_test(path, Glib::FileTest::EXISTS)) return;
+    model::Folds f;
+    std::string why;
+    try {
+        if (!f.from_json(Glib::file_get_contents(path), &why))
+            if (auto lg = log::get(log::Area::Drives)) lg->warn("{}: {}", path, why);
+    } catch (const Glib::Error& e) {
+        if (auto lg = log::get(log::Area::Drives)) lg->warn("{}: {}", path, e.what());
+    }
+    m_drives.set_folds(std::move(f));
+}
+
+void Shell::save_view() {  // helper
+    const std::string path = view_file();
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << m_drives.folds().to_json();
+        if (!f) return;
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec)
+        if (auto lg = log::get(log::Area::Drives)) lg->error("couldn't save {}: {}", path, ec.message());
 }
 
 // The UI resolves the XDG path (the seam); the model only sees text.

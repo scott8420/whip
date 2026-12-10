@@ -4,6 +4,7 @@
 #include "model/Undo.hpp"
 #include "ColoursPage.hpp"
 #include "DrivesPage.hpp"
+#include "ProbePage.hpp"
 
 #include <gtkmm/applicationwindow.h>
 #include <gtkmm/cssprovider.h>
@@ -36,13 +37,18 @@
 //   "Where is the colour file?"           -> Shell_helpers.cpp  (theme_file / save_theme)
 //   "Where does Ctrl+Z go?"               -> Shell_bindings.cpp (window keys)
 //                                            + Shell_handlers.cpp (on_undo / on_redo)
+//   "What does Format do?"                -> FormatDialog.cpp + UDisks.cpp (format_drive)
+//                                            + model/Format.cpp (the plan, the checks)
+//   "Where are the details-panel words?"  -> model/Help.cpp (DetailsPanel only lays them out)
 //   "How does a page get its colours?"    -> Shell_handlers.cpp (on_nav: .page-<id>)
 //                                            + Shell_helpers.cpp (apply_theme)
 // ─────────────────────────────────────────────────────────────────────────────
 namespace whip {
 
 class AboutWindow;
+class FormatDialog;
 class ShortcutsDialog;
+class UDisks;
 
 class Shell : public Gtk::ApplicationWindow {
 public:
@@ -68,6 +74,14 @@ private:
     void on_drives_menu(DrivesPage::Target t, Gtk::Widget& at, double x, double y);  // category: handler
     void on_part_copy(const std::string& what);  // category: handler: path / uuid / label / serial / model
     void on_part_open();                         // category: handler: the mount point in Files
+    void on_drives_action(const std::string& a, DrivesPage::Target t);  // category: handler: a details-panel button
+    void on_format(int drive);                   // category: handler: the format dialog for a removable drive
+    void on_mount();                             // category: handler: mount the menu's partition (UDisks2)
+    void on_unmount(bool force);                 // category: handler: unmount it; force asks first
+    void unmount_failed(const std::string& block, const std::string& error);  // category: handler: who holds it + Force
+    void on_probe();                             // category: handler: probe USB storage + read the kernel log
+    void on_probe_menu(int i, Gtk::Widget& at, double x, double y);  // category: handler
+    void on_probe_copy(int i);                   // category: handler: one stick's report (-1: all) to the clipboard
     void on_colour_menu(const std::string& id, Gtk::Widget& at, double x, double y);  // category: handler
     void on_colour_pick(const std::string& id, model::Rgb c);   // category: handler: one undoable step
     void on_colour_reset();                      // category: handler: the menu's role back to default
@@ -82,6 +96,12 @@ private:
 
     // ── helpers ────────────────────────────────────────────────────────────
     void read_drives();                          // category: helper: run lsblk, parse, show
+    void queue_read_drives();                    // category: helper: one re-read per burst of UDisks2 signals
+    std::string read_kernel_log(std::string& note) const;  // category: helper: journalctl -k, else dmesg
+    void probe_tick();                           // category: helper: while the probe shows, re-probe on change
+    std::string view_file() const;               // category: helper: ~/.config/whip/view.json
+    void load_view();                            // category: helper: which drive cards are folded
+    void save_view();                            // category: helper: tmp + rename
     std::string theme_file() const;              // category: helper: ~/.config/whip/colours.json (UI resolves; the seam)
     void load_theme();                           // category: helper: not a user choice -> not undoable
     void save_theme();                           // category: helper: tmp + rename
@@ -112,12 +132,16 @@ private:
     Glib::RefPtr<Gtk::CssProvider> m_theme_css;
 
     DrivesPage  m_drives;
+    ProbePage   m_probe;
     ColoursPage m_colours;
 
     // Right-click menus. Each popover is parented to m_body once and aimed
     // with set_pointing_to; the target is remembered for the action.
     Gtk::PopoverMenu                    m_part_menu;
     Gtk::PopoverMenu                    m_colour_menu;
+    Gtk::PopoverMenu                    m_probe_menu;
+    Glib::RefPtr<Gio::SimpleActionGroup> m_probe_actions;
+    int                                 m_probe_target = -1;
     Glib::RefPtr<Gio::Menu>             m_part_model;
     Glib::RefPtr<Gio::SimpleActionGroup> m_part_actions;
     Glib::RefPtr<Gio::SimpleActionGroup> m_colour_actions;
@@ -127,6 +151,11 @@ private:
     Glib::RefPtr<Gio::Menu>         m_edit_menu;   // Undo / Redo, re-labelled live
     Glib::RefPtr<Gio::SimpleAction> m_act_undo, m_act_redo;
 
+    std::unique_ptr<UDisks>          m_udisks;   // the one door for changes (built on first use)
+    std::unique_ptr<FormatDialog>    m_format;   // per use: a fresh one per drive
+    sigc::connection                 m_reread;   // the pending debounced re-read
+    sigc::connection                 m_probe_timer;  // only while the probe page shows
+    std::string                      m_probe_sig;    // what was plugged in at the last probe
     std::unique_ptr<AboutWindow>     m_about;
     std::unique_ptr<ShortcutsDialog> m_shortcuts;
 };

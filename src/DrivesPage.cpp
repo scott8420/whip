@@ -1,5 +1,7 @@
 #include "DrivesPage.hpp"
 #include "DiskMap.hpp"
+#include "model/Format.hpp"
+#include "model/Help.hpp"
 
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/separator.h>
@@ -59,6 +61,10 @@ std::string usage_line(const model::Segment& s) {
 struct DrivesPage::Card {
     Gtk::Box*              box = nullptr;
     Gtk::Box*              head = nullptr;
+    Gtk::Box*              body = nullptr;   // warning + map + rows: what folding hides
+    Gtk::Button*           chevron = nullptr;
+    Gtk::Label*            summary = nullptr; // one line, shown only when folded
+    Gtk::Image*            warn_mark = nullptr; // the Apple warning, shrunk to an icon when folded
     DiskMap*               map = nullptr;
     std::vector<Gtk::Box*> rows;
     std::vector<Swatch*>   swatches;
@@ -66,13 +72,15 @@ struct DrivesPage::Card {
 };
 
 DrivesPage::DrivesPage(const model::Theme& theme)
-    : W::Box("drives.page", Gtk::Orientation::VERTICAL, 6),
+    : W::Box("drives.page", Gtk::Orientation::HORIZONTAL, 0),
       m_theme(theme),
       m_title("drives.title", "Drives"),
       m_sub("drives.sub"),
       m_scroll("drives.scroll"),
-      m_list("drives.list", Gtk::Orientation::VERTICAL, 16) {
-    set_margin_top(18);
+      m_list("drives.list", Gtk::Orientation::VERTICAL, 16),
+      m_left("drives.left", Gtk::Orientation::VERTICAL, 6) {
+    m_left.set_margin_top(18);
+    m_left.set_hexpand(true);
     m_title.add_css_class("hero-title");
     m_title.set_xalign(0);
     m_title.set_margin_start(32);
@@ -80,8 +88,8 @@ DrivesPage::DrivesPage(const model::Theme& theme)
     m_sub.set_xalign(0);
     m_sub.set_margin_start(32);
     m_sub.set_margin_bottom(8);
-    append(m_title);
-    append(m_sub);
+    m_left.append(m_title);
+    m_left.append(m_sub);
 
     m_list.set_margin_start(28);
     m_list.set_margin_end(28);
@@ -89,7 +97,10 @@ DrivesPage::DrivesPage(const model::Theme& theme)
     m_scroll.set_child(m_list);
     m_scroll.set_vexpand(true);
     m_scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
-    append(m_scroll);
+    m_left.append(m_scroll);
+    append(m_left);
+    append(m_details);
+    m_details.signal_action().connect([this](std::string a) { m_sig_action.emit(a, m_sel); });
 }
 
 DrivesPage::~DrivesPage() = default;
@@ -117,8 +128,9 @@ void DrivesPage::show(std::vector<model::Drive> drives, const std::string& error
     m_cards.clear();
     m_drives.clear();
     for (auto& d : drives)
-        if (model::shown(d)) m_drives.push_back(std::move(d));
+        if (model::shown(d, m_loops)) m_drives.push_back(std::move(d));
     m_sel = {};
+    m_details.show_none(int(m_drives.size()));
 
     if (!error.empty()) {
         m_sub.set_text("Couldn't read the drives.");
@@ -156,6 +168,12 @@ void DrivesPage::build_card(int index) {
 
     // ── heading: icon, title + facts, size ─────────────────────────────────
     card->head = Gtk::make_managed<W::Box>(W::unregistered, nm + ".head", Gtk::Orientation::HORIZONTAL, 12);
+    card->chevron = Gtk::make_managed<W::Button>(W::unregistered, nm + ".fold");
+    card->chevron->add_css_class("flat");
+    card->chevron->add_css_class("fold-chevron");
+    card->chevron->set_valign(Gtk::Align::CENTER);
+    card->chevron->signal_clicked().connect([this, index] { set_folded(index, !folded(index)); });
+    card->head->append(*card->chevron);
     auto* icon = Gtk::make_managed<W::Image>(W::unregistered, nm + ".icon");
     icon->set_from_icon_name(drive_icon(d));
     icon->set_pixel_size(32);
@@ -170,17 +188,46 @@ void DrivesPage::build_card(int index) {
     if (d.removable) facts += "  ·  removable";
     if (d.readonly) facts += "  ·  read-only";
     words->append(*label(nm + ".facts", facts, "card-sub"));
+    card->summary = label(nm + ".summary", "", "dim");
+    words->append(*card->summary);
     card->head->append(*words);
+    if (!model::apple_warning(d).empty()) {
+        card->warn_mark = Gtk::make_managed<W::Image>(W::unregistered, nm + ".warnmark");
+        card->warn_mark->set_from_icon_name("dialog-warning-symbolic");
+        card->warn_mark->set_pixel_size(20);
+        card->warn_mark->add_css_class("stop");
+        card->warn_mark->set_tooltip_text(model::apple_warning(d));
+        card->head->append(*card->warn_mark);
+    }
     card->head->append(*label(nm + ".size", model::human_size(d.dev.size), "card-big"));
 
     auto head_click = Gtk::GestureClick::create();
-    head_click->set_button(3);
-    head_click->signal_pressed().connect([this, index, h = card->head](int, double x, double y) {
+    head_click->set_button(0);
+    head_click->signal_pressed().connect([this, index, h = card->head, c = head_click.get()](int, double x, double y) {
         select({index, -1});
-        m_sig_menu.emit({index, -1}, *h, x, y);
+        if (c->get_current_button() == 3) m_sig_menu.emit({index, -1}, *h, x, y);
     });
     card->head->add_controller(head_click);
     card->box->append(*card->head);
+    card->body = Gtk::make_managed<W::Box>(W::unregistered, nm + ".body", Gtk::Orientation::VERTICAL, 10);
+    card->box->append(*card->body);
+
+    // The Mac's own drive (and its firmware namespaces): say so before
+    // anything else, in a box you can't miss.
+    if (auto w = model::apple_warning(d); !w.empty()) {
+        auto* warn = Gtk::make_managed<W::Box>(W::unregistered, nm + ".warn", Gtk::Orientation::HORIZONTAL, 10);
+        warn->add_css_class("warning-banner");
+        auto* wi = Gtk::make_managed<W::Image>(W::unregistered, nm + ".warn.icon");
+        wi->set_from_icon_name("dialog-warning-symbolic");
+        wi->set_pixel_size(24);
+        wi->set_valign(Gtk::Align::START);
+        warn->append(*wi);
+        auto* wl = label(nm + ".warn.text", w);
+        wl->set_wrap(true);
+        wl->set_hexpand(true);
+        warn->append(*wl);
+        card->body->append(*warn);
+    }
 
     // ── the map ────────────────────────────────────────────────────────────
     card->map = Gtk::make_managed<DiskMap>(m_theme);
@@ -190,7 +237,7 @@ void DrivesPage::build_card(int index) {
     card->map->signal_menu().connect([this, index, m = card->map](int seg, double x, double y) {
         m_sig_menu.emit({index, seg}, *m, x, y);
     });
-    card->box->append(*card->map);
+    card->body->append(*card->map);
 
     // ── one row per slice ──────────────────────────────────────────────────
     card->segs = model::layout(d);
@@ -232,12 +279,62 @@ void DrivesPage::build_card(int index) {
         });
         row->add_controller(click);
 
-        card->box->append(*row);
+        card->body->append(*row);
         card->rows.push_back(row);
     }
 
+    // The folded line: what you'd see if it were open, in one breath.
+    std::size_t parts = 0;
+    std::uint64_t free = 0;
+    for (const auto& g : segs) {
+        if (g.kind == model::SegKind::Free) free += g.size;
+        else ++parts;
+    }
+    std::string sum = parts == 0 ? "Empty" : std::to_string(parts) + (parts == 1 ? " part" : " parts");
+    if (segs.size() == 1 && segs[0].kind == model::SegKind::Whole) sum = what_line(segs[0]);
+    if (free) sum += "  ·  " + model::human_size(free) + " unallocated";
+    card->summary->set_text(sum + "  ·  folded");
+
     m_list.append(*card->box);
     m_cards.push_back(std::move(card));
+    paint_fold(index);
+}
+
+bool DrivesPage::folded(int i) const {
+    const auto* d = drive(i);
+    return d && m_folds.folded(*d);
+}
+
+void DrivesPage::set_folded(int i, bool f) {
+    const auto* d = drive(i);
+    if (!d || folded(i) == f) return;
+    m_folds.set(*d, f);
+    paint_fold(i);
+    m_sig_folds.emit();
+}
+
+void DrivesPage::fold_all(bool f) {
+    bool any = false;
+    for (int i = 0; i < int(m_drives.size()); ++i) {
+        if (folded(i) == f) continue;
+        m_folds.set(m_drives[std::size_t(i)], f);
+        paint_fold(i);
+        any = true;
+    }
+    if (any) m_sig_folds.emit();
+}
+
+void DrivesPage::paint_fold(int i) {
+    if (i < 0 || i >= int(m_cards.size())) return;
+    auto& c = *m_cards[std::size_t(i)];
+    const bool f = folded(i);
+    c.body->set_visible(!f);
+    c.summary->set_visible(f);
+    if (c.warn_mark) c.warn_mark->set_visible(f);
+    c.chevron->set_icon_name(f ? "pan-end-symbolic" : "pan-down-symbolic");
+    c.chevron->set_tooltip_text(f ? "Unfold" : "Fold to one line");
+    if (f) c.box->add_css_class("folded");
+    else   c.box->remove_css_class("folded");
 }
 
 void DrivesPage::select(Target t) {
@@ -252,6 +349,15 @@ void DrivesPage::select(Target t) {
         if (i == t.drive && t.seg < 0) c.box->add_css_class("selected");
         else                           c.box->remove_css_class("selected");
     }
+    paint_details();
+}
+
+void DrivesPage::paint_details() {
+    const model::Drive* d = drive(m_sel.drive);
+    if (!d) { m_details.show_none(int(m_drives.size())); return; }
+    const std::string why = model::refuse(*d, m_loops);
+    if (const auto* s = segment(m_sel)) m_details.show_segment(*d, *s, why);
+    else                                m_details.show_drive(*d, why);
 }
 
 void DrivesPage::repaint_colours() {

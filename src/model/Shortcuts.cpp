@@ -132,7 +132,8 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
 
         // ── Pages ─────────────────────────────────────────────────────────────
         {"Pages", "win.page::drives",  {"<Alt>1"}, "", "Drives"},
-        {"Pages", "win.page::colours", {"<Alt>2"}, "", "Colours"},
+        {"Pages", "win.page::probe",   {"<Alt>2"}, "", "USB probe"},
+        {"Pages", "win.page::colours", {"<Alt>3"}, "", "Colours"},
     };
     return kReg;
 }

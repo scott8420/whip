@@ -67,8 +67,12 @@ struct Drive {
 std::vector<Drive> parse_lsblk(std::string_view json, std::string* error = nullptr);
 
 // Whether the drive map shows it: disks and optical drives with a size,
-// never zram (swap in RAM) or loop devices.
-bool shown(const Drive& d);
+// never zram (swap in RAM). Loop devices only when `loops` (WHIP_SHOW_LOOP=1,
+// the test bench: a file posing as a USB stick).
+bool shown(const Drive& d, bool loops = false);
+// Why a device is NOT shown ("" when it is): logged at every reading, so a
+// drive that doesn't appear can be explained from the terminal.
+std::string hidden_why(const Drive& d, bool loops = false);
 
 enum class SegKind { Partition, Free, Whole };
 
@@ -104,7 +108,7 @@ const Volume* innermost(const Volume* v);
 // The first mount point at or below v; "" when nothing is mounted.
 std::string mount_point(const Volume& v);
 // The drive-map colour key for a volume: "ext4", "btrfs", "xfs", "vfat",
-// "ntfs", "exfat", "swap", "luks", "lvm", "other". (Free space is "free".)
+// "ntfs", "exfat", "f2fs", "apfs", "swap", "luks", "lvm", "other". (Free space is "free".)
 std::string colour_key(const Volume& v);
 
 }  // namespace whip::model

@@ -4,6 +4,7 @@
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
 #include <gtkmm/entry.h>
+#include <gtkmm/expander.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
@@ -23,6 +24,7 @@ namespace whip::widgets {
 using Box            = Named<Gtk::Box>;
 using Button         = Named<Gtk::Button>;
 using Entry          = Named<Gtk::Entry>;
+using Expander       = Named<Gtk::Expander>;   // s003: the probe's kernel lines
 using Image          = Named<Gtk::Image>;
 using Label          = Named<Gtk::Label>;
 using ListBox        = Named<Gtk::ListBox>;

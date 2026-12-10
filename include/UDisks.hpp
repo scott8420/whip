@@ -1,0 +1,76 @@
+#pragma once
+#include "model/Format.hpp"
+
+#include <giomm/dbusconnection.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UDisks -- the ONE door Whip uses to change a disk: org.freedesktop.UDisks2
+// on the system bus. UDisks does the privileged part (polkit asks for the
+// password when it must; Whip never runs as root), the locking, and telling
+// the kernel to re-read the table.
+//
+// Every call is asynchronous (the window keeps painting during a 2-minute
+// mkfs.ntfs) and carries ALLOW_INTERACTIVE_AUTHORIZATION so polkit can ask.
+// A job is a list of calls run one after another; the first failure stops it
+// and is reported in UDisks' own words.
+// ─────────────────────────────────────────────────────────────────────────────
+namespace whip {
+
+class UDisks {
+public:
+    // (available, the program missing when not) -- Manager.CanFormat.
+    using CanFormatDone = std::function<void(bool, std::string)>;
+    // A step began (its index in model::steps()).
+    using StepBegun = std::function<void(int)>;
+    // The job ended: "" = success, else what went wrong and the index of
+    // the call that failed (-1 on success), so a caller can tell "the
+    // unmount failed, nothing was touched" from "the table write failed".
+    using JobDone = std::function<void(std::string, int)>;
+    // Mount ended: (error or "", where it was mounted).
+    using MountDone = std::function<void(std::string, std::string)>;
+
+    UDisks();
+    ~UDisks();
+
+    bool connected() const { return bool(m_bus); }
+    const std::string& why_not() const { return m_error; }
+
+    void can_format(const std::string& type, CanFormatDone done);
+
+    // Call `changed` whenever UDisks2 says something changed: a drive or a
+    // partition came or went (ObjectManager InterfacesAdded / Removed), or a
+    // property did (a mount, a label, a medium). Many signals arrive per
+    // plug-in; the caller debounces. False when there is no UDisks2.
+    bool watch(std::function<void()> changed);
+
+    // Unmount what is mounted, write a new MBR table, make one partition
+    // filling the drive with the plan's filesystem. The steps match
+    // model::steps(d, plan), in order.
+    // `force`: unmount with UDisks' force option (Linux's lazy unmount:
+    // the filesystem goes now, programs holding it lose it).
+    void format_drive(const model::Drive& d, const model::FormatPlan& plan,
+                      StepBegun begun, JobDone done, bool force = false);
+
+    // s003c: one filesystem, by its block name ("sda1").
+    void mount(const std::string& block, MountDone done);
+    void unmount(const std::string& block, bool force, JobDone done);
+
+private:
+    struct Call {
+        std::string path, iface, method;
+        Glib::VariantContainerBase args;
+    };
+    void run(std::shared_ptr<std::vector<Call>> calls, std::size_t i,
+             StepBegun begun, JobDone done);
+
+    Glib::RefPtr<Gio::DBus::Connection> m_bus;
+    std::vector<guint>                  m_subs;
+    std::string                         m_error;
+};
+
+}  // namespace whip

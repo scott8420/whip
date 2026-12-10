@@ -30,7 +30,24 @@ void Shell::bind_actions() {  // bindings
             on_part_copy(Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get());
         });
     m_part_actions->add_action("open", sigc::mem_fun(*this, &Shell::on_part_open));
+    m_part_actions->add_action("format", [this] { on_format(m_menu_target.drive); });
+    m_part_actions->add_action("mount", sigc::mem_fun(*this, &Shell::on_mount));
+    m_part_actions->add_action("unmount", [this] { on_unmount(false); });
+    m_part_actions->add_action("force-unmount", [this] { on_unmount(true); });
+    m_part_actions->add_action("fold", [this] {
+        m_drives.set_folded(m_menu_target.drive, !m_drives.folded(m_menu_target.drive));
+    });
+    m_part_actions->add_action("fold-all", [this] { m_drives.fold_all(true); });
+    m_part_actions->add_action("unfold-all", [this] { m_drives.fold_all(false); });
     insert_action_group("part", m_part_actions);
+
+    // ── probe.* -- a USB probe card's menu ──────────────────────────────────
+    m_probe_actions = Gio::SimpleActionGroup::create();
+    m_probe_actions->add_action("copy", [this] { on_probe_copy(m_probe_target); });
+    m_probe_actions->add_action("copy-all", [this] { on_probe_copy(-1); });
+    m_probe_actions->add_action("drives", [this] { on_nav("drives"); });
+    m_probe_actions->add_action("again", sigc::mem_fun(*this, &Shell::on_probe));
+    insert_action_group("probe", m_probe_actions);
 
     // ── colour.* -- a Colours row's menu ────────────────────────────────────
     m_colour_actions = Gio::SimpleActionGroup::create();

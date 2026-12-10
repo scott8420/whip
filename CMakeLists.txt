@@ -19,6 +19,15 @@ find_package(spdlog REQUIRED)
 add_library(whip_model STATIC
     # What is plugged in: lsblk's JSON -> drives, the drive map's layout, sizes.
     src/model/Drives.cpp
+    # Plain words for the details panel; the format choices, checks and plan.
+    src/model/Help.cpp
+    src/model/Format.cpp
+    # The USB probe: every USB stick the kernel saw, and why it isn't a drive.
+    src/model/Probe.cpp
+    # Who keeps a drive busy (what stops an unmount), from /proc.
+    src/model/Busy.cpp
+    # What the window remembers: which drive cards are folded.
+    src/model/View.cpp
     # The user's colours: the roles, the undo store, the file, the stylesheet.
     src/model/Theme.cpp
     # The look's data half: page states, the sidebar as data, the tints.
@@ -73,8 +82,14 @@ add_executable(whip
     src/Shell_handlers.cpp
     src/Shell_helpers.cpp
     src/DrivesPage.cpp
+    src/ProbePage.cpp
     src/DiskMap.cpp
     src/ColoursPage.cpp
+    src/DetailsPanel.cpp
+    src/FormatDialog.cpp
+    # The one door for changing a disk: UDisks2 on the system bus.
+    src/UDisks.cpp
+    src/Lsblk.cpp
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
     src/Registry.cpp
