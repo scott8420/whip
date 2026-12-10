@@ -142,7 +142,8 @@ void DetailsPanel::show_none(int drives) {
          "select it and press Format.");
 }
 
-void DetailsPanel::show_drive(const model::Drive& d, const std::string& refuse_why) {
+void DetailsPanel::show_drive(const model::Drive& d, const std::string& refuse_why,
+                              const std::pair<std::string, std::string>* health) {
     clear();
     const std::string icon = d.tran == "usb" || d.removable ? "drive-removable-media-symbolic"
                                                            : "drive-harddisk-symbolic";
@@ -152,6 +153,11 @@ void DetailsPanel::show_drive(const model::Drive& d, const std::string& refuse_w
     if (const auto notes = model::drive_notes(d); !notes.empty()) {
         section("What this means");
         for (const auto& n : notes) para(n);
+    }
+    if (health) {
+        section("Health: " + health->first);
+        para(health->second);
+        button("Open on the Health page", "health", false);
     }
     section("What you can do");
     if (refuse_why.empty()) {

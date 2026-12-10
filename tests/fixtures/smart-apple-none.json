@@ -1,0 +1,5 @@
+{
+  "smartctl": {"version": [7, 4], "messages": [{"string": "Read NVMe SMART/Health Information failed: NVMe Status 0x4002", "severity": "error"}], "exit_status": 4},
+  "device": {"name": "/dev/nvme0", "type": "nvme", "protocol": "NVMe"},
+  "model_name": "APPLE SSD AP0512Q"
+}

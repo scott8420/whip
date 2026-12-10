@@ -31,7 +31,9 @@ public:
 
     void show_none(int drives);
     // refuse_why: model::refuse() for this drive ("" = it can be formatted).
-    void show_drive(const model::Drive& d, const std::string& refuse_why);
+    // `health`: (chip, words) from the Health page, or null while unread.
+    void show_drive(const model::Drive& d, const std::string& refuse_why,
+                    const std::pair<std::string, std::string>* health = nullptr);
     void show_segment(const model::Drive& d, const model::Segment& s, const std::string& refuse_why);
 
     // "format", "open", "copy-uuid", "copy-path"

@@ -250,6 +250,153 @@ void UDisks::open_fd(const std::string& block, const std::string& method,
                 Gio::DBus::CallFlags::ALLOW_INTERACTIVE_AUTHORIZATION);
 }
 
+namespace {
+
+using Props = std::map<Glib::ustring, Glib::VariantBase>;
+
+// Any whole number UDisks2 sends (y q u t n i x, b as 0/1) as 64 bits.
+std::optional<std::int64_t> whole(const Glib::VariantBase& v) {
+    if (!v.gobj()) return std::nullopt;
+    GVariant* g = const_cast<GVariant*>(v.gobj());
+    switch (g_variant_classify(g)) {
+        case G_VARIANT_CLASS_BYTE:    return g_variant_get_byte(g);
+        case G_VARIANT_CLASS_UINT16:  return g_variant_get_uint16(g);
+        case G_VARIANT_CLASS_INT16:   return g_variant_get_int16(g);
+        case G_VARIANT_CLASS_UINT32:  return g_variant_get_uint32(g);
+        case G_VARIANT_CLASS_INT32:   return g_variant_get_int32(g);
+        case G_VARIANT_CLASS_UINT64:  return std::int64_t(g_variant_get_uint64(g));
+        case G_VARIANT_CLASS_INT64:   return g_variant_get_int64(g);
+        case G_VARIANT_CLASS_BOOLEAN: return g_variant_get_boolean(g) ? 1 : 0;
+        default:                      return std::nullopt;
+    }
+}
+double real(const Props& p, const char* k) {
+    auto it = p.find(k);
+    if (it == p.end() || !it->second.gobj()) return 0;
+    GVariant* g = const_cast<GVariant*>(it->second.gobj());
+    if (g_variant_is_of_type(g, G_VARIANT_TYPE_DOUBLE)) return g_variant_get_double(g);
+    return double(whole(it->second).value_or(0));
+}
+std::int64_t intp(const Props& p, const char* k, std::int64_t dflt = 0) {
+    auto it = p.find(k);
+    return it == p.end() ? dflt : whole(it->second).value_or(dflt);
+}
+std::string strp(const Props& p, const char* k) {
+    auto it = p.find(k);
+    if (it == p.end() || !it->second.gobj()) return {};
+    GVariant* g = const_cast<GVariant*>(it->second.gobj());
+    return g_variant_is_of_type(g, G_VARIANT_TYPE_STRING) ? g_variant_get_string(g, nullptr) : std::string{};
+}
+std::vector<std::string> strv(const Props& p, const char* k) {
+    std::vector<std::string> out;
+    auto it = p.find(k);
+    if (it == p.end() || !it->second.gobj()) return out;
+    GVariant* g = const_cast<GVariant*>(it->second.gobj());
+    if (!g_variant_is_of_type(g, G_VARIANT_TYPE_STRING_ARRAY)) return out;
+    gsize n = 0;
+    const gchar** a = g_variant_get_strv(g, &n);
+    for (gsize i = 0; i < n; ++i) out.emplace_back(a[i]);
+    g_free(a);
+    return out;
+}
+Props props_of(const Glib::VariantContainerBase& reply) {
+    Glib::Variant<Props> m;
+    reply.get_child(m, 0);
+    return m.get();
+}
+
+}  // namespace
+
+void UDisks::read_health(const std::string& block, HealthDone done) {
+    model::SmartData none;
+    none.source = "UDisks2";
+    if (!m_bus) { none.why_none = m_error.empty() ? "UDisks2 is not reachable." : m_error; done(none); return; }
+    m_bus->call(model::udisks_block_path(block), "org.freedesktop.DBus.Properties", "Get",
+                tuple({s("org.freedesktop.UDisks2.Block"), s("Drive")}),
+                [this, block, done, none](Glib::RefPtr<Gio::AsyncResult>& r) mutable {
+                    std::string drive;
+                    try {
+                        auto reply = m_bus->call_finish(r);
+                        Glib::VariantBase boxed;
+                        reply.get_child(boxed, 0);   // v
+                        GVariant* inner = g_variant_get_variant(const_cast<GVariant*>(boxed.gobj()));
+                        if (inner && g_variant_is_of_type(inner, G_VARIANT_TYPE_OBJECT_PATH))
+                            drive = g_variant_get_string(inner, nullptr);
+                        if (inner) g_variant_unref(inner);
+                    } catch (const Glib::Error& e) {
+                        none.why_none = human(e);
+                        done(none);
+                        return;
+                    }
+                    if (drive.empty() || drive == "/") {
+                        none.why_none = "UDisks2 knows no drive behind " + block + ".";
+                        done(none);
+                        return;
+                    }
+                    health_from_drive(drive, done);
+                },
+                kName, 10000);
+}
+
+void UDisks::health_from_drive(const std::string& drive, HealthDone done) {
+    // ATA first; a drive that isn't ATA answers "no such interface".
+    m_bus->call(drive, "org.freedesktop.DBus.Properties", "GetAll", tuple({s("org.freedesktop.UDisks2.Drive.Ata")}),
+        [this, drive, done](Glib::RefPtr<Gio::AsyncResult>& r) {
+            try {
+                const Props p = props_of(m_bus->call_finish(r));
+                if (!p.empty()) {
+                    done(model::from_udisks_ata(intp(p, "SmartSupported"), intp(p, "SmartEnabled"),
+                                                intp(p, "SmartFailing"), std::uint64_t(intp(p, "SmartPowerOnSeconds")),
+                                                real(p, "SmartTemperature"), int(intp(p, "SmartNumAttributesFailing", -1)),
+                                                int(intp(p, "SmartNumAttributesFailedInThePast", -1)),
+                                                intp(p, "SmartNumBadSectors", -1), strp(p, "SmartSelftestStatus"),
+                                                std::uint64_t(intp(p, "SmartUpdated"))));
+                    return;
+                }
+            } catch (const Glib::Error&) {
+                // not ATA: try NVMe
+            }
+            m_bus->call(drive, "org.freedesktop.DBus.Properties", "GetAll",
+                tuple({s("org.freedesktop.UDisks2.NVMe.Controller")}),
+                [this, drive, done](Glib::RefPtr<Gio::AsyncResult>& r2) {
+                    Props p;
+                    try { p = props_of(m_bus->call_finish(r2)); } catch (const Glib::Error&) {}
+                    if (p.empty()) {
+                        model::SmartData none;
+                        none.source = "UDisks2";
+                        none.why_none = "UDisks2 has no health record for this drive (it is neither SATA nor NVMe to it).";
+                        done(none);
+                        return;
+                    }
+                    auto warn = strv(p, "SmartCriticalWarning");
+                    const auto hours = std::uint64_t(intp(p, "SmartPowerOnHours"));
+                    const auto temp = unsigned(intp(p, "SmartTemperature"));
+                    const auto self = strp(p, "SmartSelftestStatus");
+                    const auto updated = std::uint64_t(intp(p, "SmartUpdated"));
+                    m_bus->call(drive, "org.freedesktop.UDisks2.NVMe.Controller", "SmartGetAttributes",
+                        tuple({m(VMap{})}),
+                        [this, done, warn, hours, temp, self, updated](Glib::RefPtr<Gio::AsyncResult>& r3) {
+                            std::map<std::string, std::uint64_t> attrs;
+                            std::string why;
+                            try {
+                                for (const auto& [k, v] : props_of(m_bus->call_finish(r3)))
+                                    if (auto n = whole(v)) attrs[k.raw()] = std::uint64_t(*n);
+                            } catch (const Glib::Error& e) {
+                                why = human(e);
+                            }
+                            auto sd = model::from_udisks_nvme(warn, hours, temp, attrs, self, updated);
+                            if (!sd.available && !why.empty()) sd.why_none = why;
+                            if (auto lg = log::get(log::Area::Io))
+                                lg->info("health (nvme): updated={} hours={} attrs={} {}", updated, hours, attrs.size(), why);
+                            done(sd);
+                        },
+                        kName, 20000);
+                },
+                kName, 10000);
+        },
+        kName, 10000);
+}
+
 void UDisks::run(std::shared_ptr<std::vector<Call>> calls, std::size_t i,
                  StepBegun begun, JobDone done) {
     if (i >= calls->size()) {

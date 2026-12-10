@@ -41,6 +41,7 @@ Shell::Shell()
 Shell::~Shell() {
     if (m_part_menu.get_parent()) m_part_menu.unparent();
     if (m_colour_menu.get_parent()) m_colour_menu.unparent();
+    if (m_health_menu.get_parent()) m_health_menu.unparent();
 }
 
 // The ordered pass: load what persists, construct, bind, paint, read.
@@ -57,7 +58,9 @@ void Shell::build_ui() {
     // s002a: a stick plugged in after Whip started never appeared (Scott:
     // "it doesn't see the thumb drive yet"). UDisks2 says when anything comes
     // or goes; re-read then.
-    m_udisks = std::make_unique<UDisks>();
+    // (The first reading may have made it already: the Health page reads
+    // through it. Replacing it would strand those calls -- a crash.)
+    if (!m_udisks) m_udisks = std::make_unique<UDisks>();
     m_udisks->watch([this] { queue_read_drives(); });
 }
 

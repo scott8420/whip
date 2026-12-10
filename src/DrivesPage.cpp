@@ -357,7 +357,16 @@ void DrivesPage::paint_details() {
     if (!d) { m_details.show_none(int(m_drives.size())); return; }
     const std::string why = model::refuse(*d, m_loops);
     if (const auto* s = segment(m_sel)) m_details.show_segment(*d, *s, why);
-    else                                m_details.show_drive(*d, why);
+    else {
+        auto h = m_health.find(d->dev.path);
+        m_details.show_drive(*d, why, h == m_health.end() ? nullptr : &h->second);
+    }
+}
+
+void DrivesPage::set_health(std::map<std::string, std::pair<std::string, std::string>> h) {
+    if (h == m_health) return;
+    m_health = std::move(h);
+    if (m_sel.drive >= 0 && m_sel.seg < 0) paint_details();
 }
 
 void DrivesPage::repaint_colours() {

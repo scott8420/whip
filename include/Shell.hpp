@@ -6,6 +6,7 @@
 #include "DrivesPage.hpp"
 #include "ProbePage.hpp"
 #include "IsoPage.hpp"
+#include "HealthPage.hpp"
 #include "NewPartDialog.hpp"
 
 #include <gtkmm/applicationwindow.h>
@@ -84,6 +85,9 @@ private:
     void on_delete_part();                       // category: handler: delete the menu's partition (asks first)
     void on_new_part();                          // category: handler: a partition in the menu's free space
     void on_write_iso(int drive);                // category: handler: the Write ISO page, this drive chosen
+    void on_health();                            // category: handler: read every drive's health (UDisks2 / fixtures)
+    void on_smartctl(const std::string& path);   // category: handler: pkexec smartctl -j -x, on a worker
+    void on_health_menu(const std::string& path, Gtk::Widget& at, double x, double y);  // category: handler
     void on_probe();                             // category: handler: probe USB storage + read the kernel log
     void on_probe_menu(int i, Gtk::Widget& at, double x, double y);  // category: handler
     void on_probe_copy(int i);                   // category: handler: one stick's report (-1: all) to the clipboard
@@ -103,6 +107,7 @@ private:
     void read_drives();                          // category: helper: run lsblk, parse, show
     void queue_read_drives();                    // category: helper: one re-read per burst of UDisks2 signals
     std::string read_kernel_log(std::string& note) const;  // category: helper: journalctl -k, else dmesg
+    void health_arrived(const std::string& path, model::SmartData s);  // category: helper: page + details panel
     void probe_tick();                           // category: helper: while the probe shows, re-probe on change
     std::string view_file() const;               // category: helper: ~/.config/whip/view.json
     void load_view();                            // category: helper: which drive cards are folded
@@ -139,6 +144,7 @@ private:
     DrivesPage  m_drives;
     ProbePage   m_probe;
     IsoPage     m_iso;      // s005: Write ISO
+    HealthPage  m_health;   // s006: SMART
     ColoursPage m_colours;
 
     // Right-click menus. Each popover is parented to m_body once and aimed
@@ -148,6 +154,9 @@ private:
     Gtk::PopoverMenu                    m_probe_menu;
     Glib::RefPtr<Gio::SimpleActionGroup> m_probe_actions;
     int                                 m_probe_target = -1;
+    Gtk::PopoverMenu                    m_health_menu;
+    Glib::RefPtr<Gio::SimpleActionGroup> m_health_actions;
+    std::string                         m_health_target;
     Glib::RefPtr<Gio::Menu>             m_part_model;
     Glib::RefPtr<Gio::SimpleActionGroup> m_part_actions;
     Glib::RefPtr<Gio::SimpleActionGroup> m_colour_actions;

@@ -20,6 +20,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
+#include "model/Smart.hpp"
 
 // Shell_helpers.cpp -- HELPERS: sync and orchestration.
 
@@ -61,9 +63,17 @@ void Shell::read_drives() {  // helper
         }
     }
     m_iso.set_drives(drives, m_drives.show_loops());
+    {   // s006: every shown drive's health, read again (cheap, no password)
+        std::vector<model::Drive> keep;
+        std::set<std::string> seen;   // one card per NVMe controller (namespaces share a record)
+        for (const auto& d : drives)
+            if (model::shown(d, m_drives.show_loops()) && seen.insert(model::health_key(d)).second) keep.push_back(d);
+        m_health.set_drives(std::move(keep));
+    }
     m_drives.show(std::move(drives), error);
     // A format changes what is on a stick, not its USB facts: tell the probe.
     if (m_page == "probe") on_probe();
+    on_health();
 }
 
 // A plug-in is a burst of UDisks2 signals (the drive, its table, each
@@ -236,6 +246,25 @@ bool Shell::focus_is_text() const {  // helper
     for (const Gtk::Widget* w = get_focus(); w; w = w->get_parent())
         if (dynamic_cast<const Gtk::TextView*>(w) || dynamic_cast<const Gtk::Editable*>(w)) return true;
     return false;
+}
+
+}  // namespace whip
+
+namespace whip {
+
+// A reading for one drive: the Health page, and the Drives page's details
+// panel (chip + words).
+void Shell::health_arrived(const std::string& path, model::SmartData s) {  // helper
+    m_health.set_health(path, std::move(s));
+    std::map<std::string, std::pair<std::string, std::string>> h;
+    for (const auto& d : m_health.drives())
+        if (const auto* sd = m_health.health(d.dev.path)) {
+            const auto v = model::judge(*sd, &d);
+            std::string words = v.words;
+            for (const auto& r : v.reasons) words += " " + r;
+            h[d.dev.path] = {v.chip, words};
+        }
+    m_drives.set_health(std::move(h));
 }
 
 }  // namespace whip

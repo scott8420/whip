@@ -1,0 +1,14 @@
+{
+  "smartctl": {"version": [7, 4], "exit_status": 64},
+  "device": {"name": "/dev/nvme0", "type": "nvme", "protocol": "NVMe"},
+  "model_name": "CHEAP NVMe 256GB",
+  "smart_status": {"passed": true, "nvme": {"value": 0}},
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0, "temperature": 51, "available_spare": 15, "available_spare_threshold": 10,
+    "percentage_used": 92, "data_units_read": 1000000, "data_units_written": 290000000,
+    "power_cycles": 3002, "power_on_hours": 30100, "unsafe_shutdowns": 404, "media_errors": 3,
+    "num_err_log_entries": 17
+  },
+  "temperature": {"current": 51},
+  "power_on_time": {"hours": 30100}
+}

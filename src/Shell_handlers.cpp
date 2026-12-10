@@ -19,6 +19,16 @@
 #include <glibmm/main.h>
 
 #include <cstdlib>
+#include <atomic>
+#include <fstream>
+#include <sstream>
+#include <thread>
+
+#include <glibmm/main.h>
+#include <glibmm/miscutils.h>
+#include <glibmm/spawn.h>
+#include <sys/wait.h>
+#include "model/Smart.hpp"
 
 // Shell_handlers.cpp -- HANDLERS: what a user action does.
 
@@ -180,6 +190,7 @@ void Shell::on_drives_action(const std::string& a, DrivesPage::Target t) {  // h
     else if (a == "delete")    on_delete_part();
     else if (a == "new")       on_new_part();
     else if (a == "iso")       on_write_iso(t.drive);
+    else if (a == "health")    on_nav("health");
 }
 
 // s005: the Write ISO page with this drive chosen.
@@ -480,6 +491,105 @@ void Shell::on_probe_copy(int i) {  // handler
         copy_text(model::probe_report_one(all[std::size_t(i)], m_probe.log(), m_probe.formats()));
     else copy_text(model::probe_report(all, m_probe.log(), m_probe.log_note(), m_probe.formats()) +
                    (m_probe.hint().empty() ? "" : "    Where: " + m_probe.hint() + "\n"));
+}
+
+}  // namespace whip
+
+namespace whip {
+
+// ── health (s006) ──────────────────────────────────────────────────────────
+
+// Every drive on the Health page, read again. UDisks2 needs no password.
+// WHIP_SMART_DIR=<folder>: read <folder>/<name>.json (smartctl -j output)
+// instead -- tests/fixtures, or a dump Scott sends from his Mac.
+void Shell::on_health() {  // handler
+    const char* dir = std::getenv("WHIP_SMART_DIR");
+    for (const auto& d : m_health.drives()) {
+        const std::string path = d.dev.path;
+        if (dir && *dir) {
+            const std::string f = std::string(dir) + "/" + d.dev.name + ".json";
+            std::ifstream in(f);
+            model::SmartData s;
+            if (in) {
+                std::stringstream ss;
+                ss << in.rdbuf();
+                s = model::parse_smartctl_json(ss.str());
+            } else {
+                s.source = "smartctl";
+                s.why_none = "no file " + f;
+            }
+            health_arrived(path, std::move(s));
+            continue;
+        }
+        if (auto why = model::smart_none_reason(d); !why.empty()) {
+            model::SmartData s;
+            s.source = "Whip";
+            health_arrived(path, std::move(s));
+            continue;
+        }
+        if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+        m_udisks->read_health(d.dev.name, [this, path](model::SmartData s) { health_arrived(path, std::move(s)); });
+    }
+}
+
+// smartctl knows more drives (and USB cases) than UDisks2, but needs root:
+// pkexec asks for the password. Run on a worker; the main loop polls.
+void Shell::on_smartctl(const std::string& path) {  // handler
+    if (path.empty()) return;
+    const std::string prog = Glib::find_program_in_path("smartctl");
+    if (prog.empty()) {
+        model::SmartData s;
+        s.source = "smartctl";
+        s.why_none = "smartctl isn't installed. Install it with: sudo dnf install smartmontools";
+        health_arrived(path, std::move(s));
+        return;
+    }
+    if (Glib::find_program_in_path("pkexec").empty()) {
+        model::SmartData s;
+        s.source = "smartctl";
+        s.why_none = "pkexec (polkit), which asks for the password, isn't installed.";
+        health_arrived(path, std::move(s));
+        return;
+    }
+    struct Run {
+        std::atomic<bool> done{false};
+        std::string out, err;
+        int status = 0;
+    };
+    auto run = std::make_shared<Run>();
+    m_health.set_busy(path, "Asking smartctl (it asks for your password)…");
+    if (auto lg = log::get(log::Area::Io)) lg->info("health: pkexec smartctl -j -x {}", path);
+    std::thread([run, prog, path] {
+        try {
+            Glib::spawn_sync("", std::vector<std::string>{"pkexec", prog, "-j", "-x", path},
+                             Glib::SpawnFlags::SEARCH_PATH, {}, &run->out, &run->err, &run->status);
+        } catch (const Glib::Error& e) {
+            run->err = e.what();
+            run->status = -1;
+        }
+        run->done = true;
+    }).detach();
+    Glib::signal_timeout().connect([this, run, path] {
+        if (!run->done) return true;
+        m_health.set_busy(path, "");
+        model::SmartData s = model::parse_smartctl_json(run->out);
+        const int code = WIFEXITED(run->status) ? WEXITSTATUS(run->status) : -1;
+        if (!s.available && run->out.empty()) {
+            // pkexec: 126 = the password dialog was dismissed, 127 = not allowed.
+            s.why_none = code == 126   ? "Cancelled: no password given."
+                         : code == 127 ? "Not allowed: the password couldn't be asked for or was refused. " + run->err
+                         : (run->err.empty() ? "smartctl didn't answer." : run->err);
+        }
+        if (auto lg = log::get(log::Area::Io))
+            lg->info("health: smartctl {} exit {} available={} {}", path, code, s.available, s.why_none);
+        health_arrived(path, std::move(s));
+        return false;
+    }, 200);
+}
+
+void Shell::on_health_menu(const std::string& path, Gtk::Widget& at, double x, double y) {  // handler
+    m_health_target = path;
+    popup(m_health_menu, at, x, y);
 }
 
 }  // namespace whip

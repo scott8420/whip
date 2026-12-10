@@ -52,6 +52,15 @@ void Shell::bind_actions() {  // bindings
     m_probe_actions->add_action("again", sigc::mem_fun(*this, &Shell::on_probe));
     insert_action_group("probe", m_probe_actions);
 
+    // ── health.* -- a Health card's menu ────────────────────────────────────
+    m_health_actions = Gio::SimpleActionGroup::create();
+    m_health_actions->add_action("copy", [this] { copy_text(m_health.report(m_health_target)); });
+    m_health_actions->add_action("copy-all", [this] { copy_text(m_health.report()); });
+    m_health_actions->add_action("smartctl", [this] { on_smartctl(m_health_target); });
+    m_health_actions->add_action("again", sigc::mem_fun(*this, &Shell::on_health));
+    m_health_actions->add_action("drives", [this] { on_nav("drives"); });
+    insert_action_group("health", m_health_actions);
+
     // ── colour.* -- a Colours row's menu ────────────────────────────────────
     m_colour_actions = Gio::SimpleActionGroup::create();
     m_colour_actions->add_action("reset", sigc::mem_fun(*this, &Shell::on_colour_reset));

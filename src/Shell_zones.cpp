@@ -98,6 +98,7 @@ void Shell::build_pages() {  // zone
     m_stack.add(m_drives, "drives", "Drives");
     m_stack.add(m_probe, "probe", "USB probe");
     m_stack.add(m_iso, "iso", "Write ISO");
+    m_stack.add(m_health, "health", "Health");
     m_stack.add(m_colours, "colours", "Colours");
 
     m_drives.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_drives_menu));
@@ -106,6 +107,10 @@ void Shell::build_pages() {  // zone
     m_probe.signal_probe().connect(sigc::mem_fun(*this, &Shell::on_probe));
     m_probe.signal_copy_all().connect([this] { on_probe_copy(-1); });
     m_probe.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_probe_menu));
+    m_health.signal_read_again().connect(sigc::mem_fun(*this, &Shell::on_health));
+    m_health.signal_copy_all().connect([this] { copy_text(m_health.report()); });
+    m_health.signal_smartctl().connect(sigc::mem_fun(*this, &Shell::on_smartctl));
+    m_health.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_health_menu));
     m_iso.signal_done().connect(sigc::mem_fun(*this, &Shell::queue_read_drives));
     m_colours.signal_pick().connect(sigc::mem_fun(*this, &Shell::on_colour_pick));
     m_colours.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_colour_menu));
@@ -175,6 +180,20 @@ void Shell::build_popovers() {  // zone
     p2->append("Show on the Drives page", "probe.drives");
     p2->append("Probe again", "probe.again");
     pm->append_section(p2);
+    auto hm = Gio::Menu::create();
+    auto h1 = Gio::Menu::create();
+    h1->append("Copy this drive's health", "health.copy");
+    h1->append("Copy every drive's health", "health.copy-all");
+    hm->append_section(h1);
+    auto h2 = Gio::Menu::create();
+    h2->append("Read with smartctl\u2026", "health.smartctl");
+    h2->append("Read all again", "health.again");
+    h2->append("Show on the Drives page", "health.drives");
+    hm->append_section(h2);
+    m_health_menu.set_menu_model(hm);
+    m_health_menu.set_has_arrow(true);
+    m_health_menu.set_parent(m_body);
+
     m_probe_menu.set_menu_model(pm);
     m_probe_menu.set_has_arrow(true);
     m_probe_menu.set_parent(m_body);

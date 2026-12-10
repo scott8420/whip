@@ -1,0 +1,9 @@
+{
+  "smartctl": {"version": [7, 4], "exit_status": 8},
+  "device": {"name": "/dev/nvme1", "type": "nvme", "protocol": "NVMe"},
+  "smart_status": {"passed": false, "nvme": {"value": 1}},
+  "nvme_smart_health_information_log": {
+    "critical_warning": 1, "temperature": 44, "available_spare": 4, "available_spare_threshold": 10,
+    "percentage_used": 131, "power_on_hours": 41000, "media_errors": 220
+  }
+}

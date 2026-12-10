@@ -43,6 +43,12 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
   stick; Write copies it with progress, speed and time left, then reads it
   back and compares. "Get an ISO" lists the official download pages.
   Right-click a stick -> Write an ISO to this drive. Colours is now Alt+4.
+- **Health** (Alt+4; Colours is now Alt+5): every drive's own record of
+  wear and trouble (SMART), in plain words: Good, Keep an eye on it,
+  Failing, or No health record, with the reasons and the numbers (hours on,
+  life used, written, temperature, bad sectors). Read through UDisks2 with
+  no password; "Read with smartctl…" asks smartmontools (password) for a
+  deeper look. The details panel shows each drive's verdict too.
 - **Fold** a drive card to one line with its arrow (or right-click -> Fold
   all drives); Whip remembers, per drive, in `~/.config/whip/view.json`.
 
@@ -55,6 +61,7 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
 | `WHIP_SHOW_LOOP=1 ./build/whip` | show loop devices and allow formatting them (a file posing as a USB stick) |
 | `WHIP_SYS_ROOT=/some/fake/sys ./build/whip` | the USB probe reads a fake sysfs tree instead of `/sys` |
 | `WHIP_KLOG_FILE=log.txt ./build/whip` | the USB probe reads this file as the kernel log |
+| `WHIP_SMART_DIR=folder ./build/whip` | Health reads `folder/<name>.json` (saved `smartctl -j -x`) instead of asking the drives |
 | Ctrl+Shift+D | dump the widget registry to the log |
 
 ## Layout

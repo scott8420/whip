@@ -1,5 +1,6 @@
 #pragma once
 #include "model/Format.hpp"
+#include "model/Smart.hpp"
 
 #include <giomm/dbusconnection.h>
 
@@ -36,6 +37,8 @@ public:
     // A device opened for Whip by UDisks (polkit asked): (error or "", fd).
     // The fd is the caller's to close.
     using OpenDone = std::function<void(std::string, int)>;
+    // s006: a drive's health record as UDisks2 has it (never asks a password).
+    using HealthDone = std::function<void(model::SmartData)>;
 
     UDisks();
     ~UDisks();
@@ -77,7 +80,13 @@ public:
     void open_for_write(const std::string& drive_block, const std::vector<std::string>& mounted, OpenDone done);
     void open_for_read(const std::string& drive_block, OpenDone done);
 
+    // s006: Block.Drive -> the drive object; then Drive.Ata's properties, or
+    // NVMe.Controller's properties + SmartGetAttributes. No record ->
+    // available = false with UDisks2's reason.
+    void read_health(const std::string& block, HealthDone done);
+
 private:
+    void health_from_drive(const std::string& drive_path, HealthDone done);
     void open_fd(const std::string& block, const std::string& method,
                  Glib::VariantContainerBase args, OpenDone done);
 

@@ -21,10 +21,12 @@
 #include "model/Probe.hpp"
 #include "model/View.hpp"
 #include "model/Shortcuts.hpp"
+#include "model/Smart.hpp"
 #include "model/Theme.hpp"
 #include "model/Undo.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -899,6 +901,94 @@ void test_iso() {
     check("iso: sources are https", https && model::iso_sources().size() >= 5);
 }
 
+void test_smart() {
+    const std::string fx = std::string(WHIP_SOURCE_DIR) + "/tests/fixtures/";
+    auto contains = [](const std::vector<std::string>& v, const std::string& part) {
+        for (const auto& s : v) if (s.find(part) != std::string::npos) return true;
+        return false;
+    };
+    const auto good = model::parse_smartctl_json(slurp(fx + "smart-nvme-good.json"));
+    check("smart: nvme good read", good.available && good.kind == "nvme" && good.passed && *good.passed);
+    check("smart: nvme hours", good.power_on_hours && *good.power_on_hours == 9312);
+    check("smart: nvme data units -> bytes", good.bytes_written && *good.bytes_written == 31234567ull * 512000ull);
+    check("smart: nvme spare", good.avail_spare == 100 && good.spare_thresh == 10 && good.percent_used == 3);
+    const auto gv = model::judge(good, nullptr);
+    check("smart: nvme good is Good", gv.health == model::SmartHealth::Good && gv.reasons.empty(), gv.chip);
+    check("smart: good words say life used", gv.words.find("3% of its rated life") != std::string::npos, gv.words);
+    const auto gf = model::smart_facts(good);
+    check("smart: facts start with hours", !gf.empty() && gf[0].second == "1 year 23 days (9,312 hours)",
+          gf.empty() ? "" : gf[0].second);
+
+    const auto worn = model::judge(model::parse_smartctl_json(slurp(fx + "smart-nvme-worn.json")), nullptr);
+    check("smart: worn nvme -> Keep an eye", worn.health == model::SmartHealth::Watch, worn.chip);
+    check("smart: worn names life used", contains(worn.reasons, "92%"));
+    check("smart: worn names spare near line", contains(worn.reasons, "down to 15%"));
+    check("smart: worn names read errors", contains(worn.reasons, "3 times it couldn't read"));
+
+    const auto spare = model::parse_smartctl_json(slurp(fx + "smart-nvme-spare.json"));
+    check("smart: critical warning bit 0 = spare", spare.warnings.size() == 1 && spare.warnings[0] == "spare");
+    const auto sv = model::judge(spare, nullptr);
+    check("smart: spare exhausted -> Failing", sv.health == model::SmartHealth::Failing, sv.chip);
+    check("smart: failing not said twice", !contains(sv.reasons, "overall check"));
+
+    const auto ata = model::parse_smartctl_json(slurp(fx + "smart-ata-failing.json"));
+    check("smart: ata kind", ata.kind == "ata" && ata.available);
+    check("smart: ata bad sectors = 5 + max(197,198)", ata.bad_sectors && *ata.bad_sectors == 252,
+          ata.bad_sectors ? std::to_string(*ata.bad_sectors) : "none");
+    check("smart: ata failing now", ata.attrs_failing == 1);
+    check("smart: ata self-test", ata.selftest == "Completed: read failure", ata.selftest);
+    const auto av = model::judge(ata, nullptr);
+    check("smart: ata -> Failing", av.health == model::SmartHealth::Failing && contains(av.reasons, "252 bad sectors"));
+    check("smart: ata self-test named", contains(av.reasons, "read failure"));
+
+    model::Drive stick;
+    stick.dev.name = "sdb"; stick.dev.path = "/dev/sdb"; stick.dev.type = "disk"; stick.tran = "usb"; stick.removable = true;
+    const auto usb = model::parse_smartctl_json(slurp(fx + "smart-usb-stick.json"));
+    check("smart: usb stick has no record", !usb.available && usb.why_none.find("Unknown USB bridge") != std::string::npos,
+          usb.why_none);
+    const auto uv = model::judge(usb, &stick);
+    check("smart: usb words", uv.health == model::SmartHealth::Unknown && uv.words.find("USB sticks") == 0, uv.words);
+
+    model::Drive mac;
+    mac.dev.name = "nvme0n1"; mac.dev.path = "/dev/nvme0n1"; mac.dev.type = "disk"; mac.tran = "nvme";
+    mac.model = "APPLE SSD AP0512Q";
+    const auto apple = model::parse_smartctl_json(slurp(fx + "smart-apple-none.json"));
+    const auto mv = model::judge(apple, &mac);
+    check("smart: Apple SSD explained, not an error", mv.health == model::SmartHealth::Unknown &&
+          mv.words.find("Apple's storage controller") != std::string::npos && mv.words.find("nothing bad") != std::string::npos);
+    check("smart: report has the message", model::smart_report(mac, apple).find("NVMe Status 0x4002") != std::string::npos);
+
+    // UDisks2's values.
+    const auto ua = model::from_udisks_ata(true, true, false, 3600ull * 500, 273.15 + 41, 0, 0, 0, "success", 1700000000);
+    check("smart: udisks ata", ua.available && ua.power_on_hours == 500u && ua.temp_c && std::lround(*ua.temp_c) == 41 &&
+          model::judge(ua, nullptr).health == model::SmartHealth::Good);
+    check("smart: udisks ata off", !model::from_udisks_ata(true, false, false, 0, 0, 0, 0, 0, "", 0).available);
+    const auto un = model::from_udisks_nvme({"temperature"}, 100, 273 + 80,
+                                            {{"percent_used", 5}, {"avail_spare", 100}, {"spare_thresh", 10},
+                                             {"total_data_written", 5000000000000ull}}, "", 1700000000);
+    const auto unv = model::judge(un, nullptr);
+    check("smart: udisks nvme hot -> Keep an eye, said once", unv.health == model::SmartHealth::Watch &&
+          unv.reasons.size() == 1, std::to_string(unv.reasons.size()));
+    check("smart: udisks nvme no log", !model::from_udisks_nvme({}, 0, 0, {}, "", 0).available);
+
+    model::Drive vm; vm.dev.name = "vda"; vm.tran = "virtio";
+    check("smart: virtual disk explained", model::smart_none_reason(vm).find("virtual") != std::string::npos);
+    check("smart: hours words", model::hours_words(47) == "47 hours" && model::hours_words(49) == "2 days 1 hour" &&
+          model::hours_words(24 * 365) == "1 year", model::hours_words(49));
+    {
+        model::Drive n2 = mac; n2.dev.name = "nvme0n2";
+        model::Drive n10 = mac; n10.dev.name = "nvme10n1";
+        check("smart: namespaces share a key", model::health_key(mac) == "nvme0" && model::health_key(n2) == "nvme0" &&
+              model::health_key(n10) == "nvme10" && model::health_key(stick) == "/dev/sdb", model::health_key(n10));
+        auto partial = model::parse_smartctl_json(R"({"device":{"protocol":"NVMe"},"smart_status":{"passed":true},
+            "nvme_smart_health_information_log":{"critical_warning":0,"temperature":0,"percentage_used":1,"power_on_hours":800}})");
+        const auto pv = model::judge(partial, &mac);
+        check("smart: Apple partial record is Good, temp 0 hidden", pv.health == model::SmartHealth::Good && !partial.temp_c &&
+              pv.words.find("Apple's choice") != std::string::npos, pv.words);
+    }
+    check("smart: junk json", !model::parse_smartctl_json("nope").available);
+}
+
 }  // namespace
 
 int main() {
@@ -915,6 +1005,7 @@ int main() {
     test_folds();
     test_busy();
     test_iso();
+    test_smart();
     std::cout << "\n" << g_pass << " pass / " << g_fail << " fail\n";
     return g_fail == 0 ? 0 : 1;
 }

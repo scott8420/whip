@@ -8,6 +8,7 @@
 #include <sigc++/signal.h>
 
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,8 @@ public:
     const model::Segment* segment(Target t) const;
     Target                selected() const { return m_sel; }
 
+    // s006: the Health page's verdict per drive path, for the details panel.
+    void set_health(std::map<std::string, std::pair<std::string, std::string>> h);
     void repaint_colours();   // the Theme changed: maps and swatches redraw
     void set_show_loops(bool on) { m_loops = on; }   // WHIP_SHOW_LOOP=1: the test bench
     bool show_loops() const { return m_loops; }
@@ -79,6 +82,7 @@ private:
     Target                     m_sel;
     model::Folds               m_folds;
     bool                       m_loops = false;
+    std::map<std::string, std::pair<std::string, std::string>> m_health;
 
     widgets::Label          m_title;
     widgets::Label          m_sub;
