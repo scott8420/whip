@@ -1,0 +1,65 @@
+#include "Shell.hpp"
+#include "Log.hpp"
+
+#include <gtkmm/eventcontrollerkey.h>
+
+// Shell_bindings.cpp -- BINDINGS: what is wired to what. Accelerators are not
+// here: App::on_startup wires them from model::shortcut_registry().
+
+namespace whip {
+
+void Shell::bind_actions() {  // bindings
+    // ── win.* ───────────────────────────────────────────────────────────────
+    add_action("refresh", sigc::mem_fun(*this, &Shell::on_refresh));
+    add_action("about", sigc::mem_fun(*this, &Shell::on_about));
+    add_action("shortcuts", sigc::mem_fun(*this, &Shell::on_shortcuts));
+    add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
+    add_action("quit", [this] { close(); });
+    add_action_with_parameter("page", Glib::Variant<Glib::ustring>::variant_type(),
+        [this](const Glib::VariantBase& v) {
+            on_nav(Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get());
+        });
+    m_act_undo = add_action("undo", sigc::mem_fun(*this, &Shell::on_undo));
+    m_act_redo = add_action("redo", sigc::mem_fun(*this, &Shell::on_redo));
+    m_journal.set_on_change([this] { update_undo_ui(); });
+
+    // ── part.* -- the drive / partition menu ────────────────────────────────
+    m_part_actions = Gio::SimpleActionGroup::create();
+    m_part_actions->add_action_with_parameter("copy", Glib::Variant<Glib::ustring>::variant_type(),
+        [this](const Glib::VariantBase& v) {
+            on_part_copy(Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get());
+        });
+    m_part_actions->add_action("open", sigc::mem_fun(*this, &Shell::on_part_open));
+    insert_action_group("part", m_part_actions);
+
+    // ── colour.* -- a Colours row's menu ────────────────────────────────────
+    m_colour_actions = Gio::SimpleActionGroup::create();
+    m_colour_actions->add_action("reset", sigc::mem_fun(*this, &Shell::on_colour_reset));
+    m_colour_actions->add_action("copy", sigc::mem_fun(*this, &Shell::on_colour_copy));
+    m_colour_actions->add_action("paste", sigc::mem_fun(*this, &Shell::on_colour_paste));
+    insert_action_group("colour", m_colour_actions);
+
+    // ── the window's own keys ───────────────────────────────────────────────
+    // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y are heard by the WINDOW in the bubble
+    // phase -- only keys nothing else took -- so a text box keeps its own
+    // (Cairn s046). The registry carries them as doc-only rows.
+    auto keys = Gtk::EventControllerKey::create();
+    keys->signal_key_pressed().connect(
+        [this](guint keyval, guint, Gdk::ModifierType state) {
+            using M = Gdk::ModifierType;
+            const auto mods = state & (M::CONTROL_MASK | M::SHIFT_MASK | M::ALT_MASK);
+            const auto CTRL = M::CONTROL_MASK, SHIFT = M::SHIFT_MASK;
+            const char* act = nullptr;
+            if ((keyval == GDK_KEY_z || keyval == GDK_KEY_Z) && mods == CTRL)               act = "win.undo";
+            else if ((keyval == GDK_KEY_z || keyval == GDK_KEY_Z) && mods == (CTRL | SHIFT)) act = "win.redo";
+            else if ((keyval == GDK_KEY_y || keyval == GDK_KEY_Y) && mods == CTRL)          act = "win.redo";
+            if (!act || focus_is_text()) return false;
+            activate_action(act);   // the FULL name: "undo" alone would do nothing
+            return true;
+        },
+        false);
+    add_controller(keys);
+    update_undo_ui();
+}
+
+}  // namespace whip

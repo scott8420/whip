@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Whip's app icon: a round, glassy disc. Drawn by hand for s001; the
+       Curvz source (whip.curvz) replaces it when Scott draws the real one. -->
+  <defs>
+    <radialGradient id="body" cx="40%" cy="30%" r="80%">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="0.45" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#3b0764"/>
+    </radialGradient>
+    <linearGradient id="lash" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#fbbf24"/>
+      <stop offset="0.5" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="shade" cx="50%" cy="50%" r="50%">
+      <stop offset="0.8" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.35"/>
+    </radialGradient>
+  </defs>
+  <circle cx="64" cy="66" r="58" fill="#000000" opacity="0.25"/>
+  <circle cx="64" cy="64" r="58" fill="url(#body)"/>
+  <circle cx="64" cy="64" r="58" fill="url(#shade)"/>
+  <!-- the platter -->
+  <circle cx="64" cy="64" r="40" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
+  <circle cx="64" cy="64" r="30" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+  <circle cx="64" cy="64" r="20" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="2"/>
+  <circle cx="64" cy="64" r="7" fill="#ffffff" fill-opacity="0.85"/>
+  <!-- the lash -->
+  <path d="M22 94C40 92 48 74 62 60 74 48 88 40 104 44" fill="none" stroke="#1e1b4b" stroke-opacity="0.35" stroke-width="10" stroke-linecap="round"/>
+  <path d="M22 92C40 90 48 72 62 58 74 46 88 38 104 42" fill="none" stroke="url(#lash)" stroke-width="7" stroke-linecap="round"/>
+  <path d="M104 42l8-8M106 46l10-2" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <!-- glass -->
+  <ellipse cx="64" cy="34" rx="44" ry="24" fill="url(#gloss)"/>
+  <circle cx="64" cy="64" r="57" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="2"/>
+</svg>

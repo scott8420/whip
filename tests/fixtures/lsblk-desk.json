@@ -1,0 +1,201 @@
+{
+ "blockdevices": [
+  {
+   "name": "zram0",
+   "path": "/dev/zram0",
+   "type": "disk",
+   "size": 8589934592,
+   "start": null,
+   "fstype": null,
+   "mountpoints": [
+    "[SWAP]"
+   ],
+   "rm": false,
+   "ro": false,
+   "rota": false
+  },
+  {
+   "name": "loop0",
+   "path": "/dev/loop0",
+   "type": "loop",
+   "size": 4096,
+   "mountpoints": [
+    null
+   ]
+  },
+  {
+   "name": "nvme0n1",
+   "path": "/dev/nvme0n1",
+   "type": "disk",
+   "size": 1024209543168,
+   "start": null,
+   "fstype": null,
+   "label": null,
+   "uuid": null,
+   "mountpoints": [
+    null
+   ],
+   "model": "Samsung SSD 980 PRO 1TB   ",
+   "serial": "S5GXNF0R123456",
+   "tran": "nvme",
+   "rm": false,
+   "ro": false,
+   "rota": false,
+   "pttype": "gpt",
+   "children": [
+    {
+     "name": "nvme0n1p1",
+     "path": "/dev/nvme0n1p1",
+     "type": "part",
+     "size": 629145600,
+     "start": 2048,
+     "fstype": "vfat",
+     "fsver": "FAT32",
+     "label": null,
+     "uuid": "A1B2-C3D4",
+     "parttypename": "EFI System",
+     "partlabel": "EFI System Partition",
+     "mountpoints": [
+      "/boot/efi"
+     ],
+     "fsused": 20971520,
+     "fsavail": 608174080
+    },
+    {
+     "name": "nvme0n1p2",
+     "path": "/dev/nvme0n1p2",
+     "type": "part",
+     "size": 1073741824,
+     "start": 1230848,
+     "fstype": "ext4",
+     "fsver": "1.0",
+     "label": "boot",
+     "uuid": "1111-boot",
+     "parttypename": "Linux extended boot",
+     "mountpoints": [
+      "/boot"
+     ],
+     "fsused": 300000000,
+     "fsavail": 700000000
+    },
+    {
+     "name": "nvme0n1p3",
+     "path": "/dev/nvme0n1p3",
+     "type": "part",
+     "size": 922337203200,
+     "start": 3328000,
+     "fstype": "crypto_LUKS",
+     "fsver": "2",
+     "uuid": "luks-uuid",
+     "parttypename": "Linux filesystem",
+     "mountpoints": [
+      null
+     ],
+     "children": [
+      {
+       "name": "luks-abc",
+       "path": "/dev/mapper/luks-abc",
+       "type": "crypt",
+       "size": 922320426496,
+       "fstype": "btrfs",
+       "label": "fedora",
+       "uuid": "btrfs-uuid",
+       "mountpoints": [
+        "/home",
+        "/"
+       ],
+       "fsused": 400000000000,
+       "fsavail": 500000000000
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sda",
+   "path": "/dev/sda",
+   "type": "disk",
+   "size": 2000398934016,
+   "model": "WDC WD20EZRZ-00Z5HB0",
+   "serial": "WD-WCC4M1234567",
+   "tran": "sata",
+   "rm": false,
+   "ro": false,
+   "rota": true,
+   "pttype": "gpt",
+   "children": [
+    {
+     "name": "sda1",
+     "path": "/dev/sda1",
+     "type": "part",
+     "size": 500000000000,
+     "start": 2048,
+     "fstype": "ntfs",
+     "label": "Windows",
+     "uuid": "0123456789ABCDEF",
+     "parttypename": "Microsoft basic data",
+     "mountpoints": [
+      null
+     ]
+    },
+    {
+     "name": "sda2",
+     "path": "/dev/sda2",
+     "type": "part",
+     "size": 1200000000000,
+     "start": 976564224,
+     "fstype": "xfs",
+     "label": "media",
+     "uuid": "xfs-uuid",
+     "mountpoints": [
+      "/srv/media"
+     ],
+     "fsused": 900000000000,
+     "fsavail": 300000000000
+    },
+    {
+     "name": "sda3",
+     "path": "/dev/sda3",
+     "type": "part",
+     "size": 17179869184,
+     "start": 3320314880,
+     "fstype": "swap",
+     "uuid": "swap-uuid",
+     "mountpoints": [
+      "[SWAP]"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sdb",
+   "path": "/dev/sdb",
+   "type": "disk",
+   "size": 16008609792,
+   "model": "Cruzer Blade",
+   "serial": "4C530001",
+   "tran": "usb",
+   "rm": true,
+   "ro": false,
+   "rota": false,
+   "pttype": "dos",
+   "children": [
+    {
+     "name": "sdb1",
+     "path": "/dev/sdb1",
+     "type": "part",
+     "size": 16007561216,
+     "start": 2048,
+     "fstype": "exfat",
+     "label": "STICK",
+     "uuid": "6A1B-0000",
+     "mountpoints": [
+      "/run/media/scott/STICK"
+     ],
+     "fsused": 1000000000,
+     "fsavail": 15000000000
+    }
+   ]
+  }
+ ]
+}

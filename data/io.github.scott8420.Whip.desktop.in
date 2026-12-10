@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Whip
+GenericName=Disk Utility
+Comment=See your drives and partitions; write bootable USB sticks
+Exec=@EXEC@
+Icon=io.github.scott8420.Whip
+Terminal=false
+Categories=GTK;System;Utility;
+Keywords=disk;drive;partition;usb;iso;smart;format;
+StartupNotify=true
+StartupWMClass=io.github.scott8420.Whip

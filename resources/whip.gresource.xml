@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Whip's resource bundle (Cairn's resource-pipeline stone). The icons live
+     under the freedesktop icon-theme shape so set_icon_name("whip-logo-symbolic")
+     resolves out of the binary. GTK's icon lookup is RIGID about the trailing
+     .../scalable/apps/, so App::ensure_shell passes only
+     /io/github/scott8420/Whip/icons to add_resource_path (GTK appends the
+     rest). look.css is the look stone's skin (docs/the-look.md). -->
+<gresources>
+  <gresource prefix="/io/github/scott8420/Whip/icons/scalable/apps">
+    <file preprocess="xml-stripblanks" alias="whip-logo-symbolic.svg">icons/scalable/apps/whip-logo-symbolic.svg</file>
+    <file preprocess="xml-stripblanks" alias="io.github.scott8420.Whip.svg">icons/scalable/apps/io.github.scott8420.Whip.svg</file>
+  </gresource>
+  <gresource prefix="/io/github/scott8420/Whip">
+    <file>look.css</file>
+  </gresource>
+</gresources>
