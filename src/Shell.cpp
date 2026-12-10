@@ -23,6 +23,10 @@ Shell::Shell()
       m_sidebar("shell.sidebar"),
       m_stack("shell.stack"),
       m_drives(m_theme),
+      m_iso([this]() -> UDisks& {
+          if (!m_udisks) m_udisks = std::make_unique<UDisks>();
+          return *m_udisks;
+      }),
       m_colours(m_theme) {
     set_name("shell.window");
     // The one-door guard: a Theme write outside the journal is a stray.

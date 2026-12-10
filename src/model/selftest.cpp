@@ -15,6 +15,7 @@
 #include "model/Drives.hpp"
 #include "model/Format.hpp"
 #include "model/Help.hpp"
+#include "model/Iso.hpp"
 #include "model/Look.hpp"
 #include "model/Busy.hpp"
 #include "model/Probe.hpp"
@@ -163,6 +164,15 @@ void test_drives() {
     check("drives: ... unless asked to see it", kinds(model::layout(nv, 4096)).front() == 'F');
 
     drives = model::parse_lsblk(kOldLsblk, &err);
+    {   // s005: one junk UUID mustn't lose every drive
+        const std::string junk = "{\"blockdevices\":[{\"name\":\"loop0\",\"path\":\"/dev/loop0\",\"type\":\"loop\","
+                                 "\"size\":1000,\"fstype\":\"iso9660\",\"uuid\":\"&\xFF{\xC3-\xED\xA0\x80\\u001c\"}]}";
+        std::string e2;
+        const auto j = model::parse_lsblk(junk, &e2);
+        check("drives: junk bytes in a UUID still parse", j.size() == 1 && e2.empty(), e2);
+        check("drives: clean_utf8 keeps good text", model::clean_utf8("caf\xC3\xA9 \xE2\x86\x92 ok") == "caf\xC3\xA9 \xE2\x86\x92 ok");
+        check("drives: clean_utf8 replaces junk", model::clean_utf8("a\xFF" "b") == "a\xEF\xBF\xBD" "b");
+    }
     check("drives: old lsblk parses", drives.size() == 1 && err.empty(), err);
     if (drives.size() == 1) {
         const auto& u = drives[0];
@@ -252,7 +262,7 @@ void test_theme() {
     }
     check("roles: every page has four, defaulting to its tint", pages_ok);
     bool fs_ok = true;
-    for (const char* k : {"ext4", "btrfs", "xfs", "vfat", "ntfs", "exfat", "f2fs", "apfs", "swap", "luks", "lvm", "other", "free"})
+    for (const char* k : {"ext4", "btrfs", "xfs", "vfat", "ntfs", "exfat", "f2fs", "apfs", "swap", "luks", "lvm", "iso", "other", "free"})
         fs_ok = fs_ok && model::find_role(std::string("fs.") + k);
     check("roles: one per drive-map colour key", fs_ok);
 
@@ -816,6 +826,79 @@ void test_folds() {
     check("folds: Mac helper namespaces start folded", helpers == 2, std::to_string(helpers));
 }
 
+void test_iso() {
+    auto sha = [](std::string_view s) {
+        model::Sha256 h; h.update(s.data(), s.size()); return model::Sha256::hex(h.finish());
+    };
+    check("iso: sha256 of nothing", sha("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sha(""));
+    check("iso: sha256 abc", sha("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", sha("abc"));
+    check("iso: sha256 two blocks",
+          sha("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    {   // a million 'a's, fed in uneven pieces
+        model::Sha256 h; std::string a(1000, 'a');
+        for (int i = 0; i < 1000; ++i) h.update(a.data(), i % 2 ? 999 : 1000), (i % 2 ? h.update("a", 1) : void());
+        const auto got = model::Sha256::hex(h.finish());
+        check("iso: sha256 million a's in pieces", got == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", got);
+    }
+    const std::string fedora =
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n"
+        "# Fedora-Workstation-Live-x86_64-41-1.4.iso: 2400000000 bytes\n"
+        "SHA256 (Fedora-Workstation-Live-x86_64-41-1.4.iso) = "
+        "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90\n"
+        "SHA256 (Fedora-Workstation-Live-osb-41-1.4.x86_64.iso) = "
+        "0000000000000000000000000000000000000000000000000000000000000001\n"
+        "-----BEGIN PGP SIGNATURE-----\n\niQIzBAEBCAAdFiEE\n=abcd\n-----END PGP SIGNATURE-----\n";
+    const auto sums = model::parse_checksums(fedora);
+    check("iso: fedora CHECKSUM has 2 sums", sums.size() == 2, std::to_string(sums.size()));
+    check("iso: fedora sum found, lower case",
+          model::find_sum(sums, "Fedora-Workstation-Live-x86_64-41-1.4.iso") ==
+          "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90");
+    check("iso: unknown name has no sum", model::find_sum(sums, "other.iso").empty());
+    const std::string gnu = std::string(64, 'f') + "  ubuntu-24.04-desktop-amd64.iso\n" +
+                            std::string(64, 'e') + " *./sub/debian.iso\nnot a line\n";
+    const auto g = model::parse_checksums(gnu);
+    check("iso: GNU style sums", g.size() == 2 && model::find_sum(g, "debian.iso") == std::string(64, 'e'));
+    check("iso: pasted sum cleaned", model::clean_sum("  SHA256:" + std::string(32, 'A') + " " + std::string(32, 'b') + "\n") ==
+          std::string(32, 'a') + std::string(32, 'b'));
+    check("iso: checksum names", model::is_checksum_name("Fedora-Workstation-41-1.4-x86_64-CHECKSUM") &&
+          model::is_checksum_name("SHA256SUMS") && model::is_checksum_name("debian.iso.sha256"));
+    check("iso: not checksum names", !model::is_checksum_name("Fedora.iso") && !model::is_checksum_name("notes.txt") &&
+          !model::is_checksum_name("SHA256SUMS.gpg") && !model::is_checksum_name("SHA256SUMS.sign"));
+    check("iso: bare sum file", model::sum_from_text(std::string(64, 'C') + "\n", "x.iso") == std::string(64, 'c'));
+    check("iso: sum from a list", model::sum_from_text(gnu, "ubuntu-24.04-desktop-amd64.iso") == std::string(64, 'f'));
+    check("iso: short pasted sum refused", model::clean_sum("abc123").empty());
+
+    std::string head(34816, '\0');
+    head[510] = char(0x55); head[511] = char(0xAA);
+    head.replace(512, 8, "EFI PART");
+    head[32768] = 1; head.replace(32769, 5, "CD001");
+    std::string vol = "Fedora-WS-Live-41-1-4";
+    vol.resize(32, ' ');
+    head.replace(32768 + 40, 32, vol);
+    const auto info = model::read_iso_header(head, 2400000000ull);
+    check("iso: header read", info.iso9660 && info.hybrid && info.gpt && info.volume == "Fedora-WS-Live-41-1-4", info.volume);
+    check("iso: hybrid words", model::iso_words(info).find("boots on PCs (BIOS and UEFI)") != std::string::npos, model::iso_words(info));
+    std::string plain(34816, '\0'); plain.replace(32769, 5, "CD001");
+    const auto win = model::read_iso_header(plain, 5000000000ull);
+    check("iso: non-hybrid warned", !win.hybrid && model::iso_words(win).find("won't boot") != std::string::npos);
+
+    model::Drive stick;
+    stick.dev.name = "sdb"; stick.dev.path = "/dev/sdb"; stick.dev.type = "disk";
+    stick.dev.size = 16000000000ull; stick.removable = true; stick.tran = "usb";
+    check("iso: fits a 16 GB stick", model::iso_refuse(stick, info).empty(), model::iso_refuse(stick, info));
+    stick.dev.size = 2000000000ull;
+    check("iso: too big for a 2 GB stick", model::iso_refuse(stick, info).find("holds") != std::string::npos);
+    model::Drive loop = stick; loop.dev.type = "loop"; loop.dev.size = 16000000000ull;
+    check("iso: loop only on the bench", !model::iso_refuse(loop, info).empty() && model::iso_refuse(loop, info, true).empty());
+
+    check("iso: rate words", model::rate_words(34.4e6) == "34 MB/s" && model::rate_words(1.25e9) == "1.3 GB/s", model::rate_words(1.25e9));
+    check("iso: eta words", model::eta_words(130) == "2 min 10 s" && model::eta_words(42) == "42 s" && model::eta_words(-1) == "--");
+    bool https = true;
+    for (const auto& s : model::iso_sources()) https = https && s.url.rfind("https://", 0) == 0;
+    check("iso: sources are https", https && model::iso_sources().size() >= 5);
+}
+
 }  // namespace
 
 int main() {
@@ -831,6 +914,7 @@ int main() {
     test_probe();
     test_folds();
     test_busy();
+    test_iso();
     std::cout << "\n" << g_pass << " pass / " << g_fail << " fail\n";
     return g_fail == 0 ? 0 : 1;
 }

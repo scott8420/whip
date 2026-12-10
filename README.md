@@ -37,6 +37,12 @@ sudo dnf install gtkmm4.0-devel spdlog-devel cmake gcc-c++
   became a drive, with a verdict in plain words, what to try, its speed, and
   the kernel's own lines about it. Sticks that fail at the plug show under
   "Plugged in but never answered". Copy report gives text to paste.
+- **Write ISO** (Alt+3): make a bootable USB stick from a downloaded image.
+  Choose the image; a CHECKSUM / SHA256SUMS file next to it is found and
+  checked by itself (or paste the sum from the download page); choose the
+  stick; Write copies it with progress, speed and time left, then reads it
+  back and compares. "Get an ISO" lists the official download pages.
+  Right-click a stick -> Write an ISO to this drive. Colours is now Alt+4.
 - **Fold** a drive card to one line with its arrow (or right-click -> Fold
   all drives); Whip remembers, per drive, in `~/.config/whip/view.json`.
 

@@ -158,6 +158,8 @@ void DetailsPanel::show_drive(const model::Drive& d, const std::string& refuse_w
         para("Format it: erase everything and start fresh with the format you pick. You'll "
              "see what is lost and what it becomes before anything happens.");
         button("Format or split drive…", "format", true);
+        para("Or write a downloaded ISO to it (Fedora, Ubuntu…) to start a PC from it.");
+        button("Write an ISO to this drive…", "iso", false);
     } else {
         para("Formatting: " + refuse_why, "dim");
     }

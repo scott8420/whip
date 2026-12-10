@@ -33,6 +33,9 @@ public:
     using JobDone = std::function<void(std::string, int)>;
     // Mount ended: (error or "", where it was mounted).
     using MountDone = std::function<void(std::string, std::string)>;
+    // A device opened for Whip by UDisks (polkit asked): (error or "", fd).
+    // The fd is the caller's to close.
+    using OpenDone = std::function<void(std::string, int)>;
 
     UDisks();
     ~UDisks();
@@ -66,7 +69,18 @@ public:
     void create_partition(const std::string& drive_block, const std::string& table,
                           const model::PlannedPart& pp, JobDone done);
 
+    // s005: the whole drive as a file, for writing an ISO and reading it
+    // back. `mounted`: block names to unmount first (read fresh by the
+    // caller). Write: Block.OpenForRestore (exclusive, synchronous).
+    // Read: Block.OpenDevice("r", O_DIRECT) so the read-back comes from the
+    // stick, not the page cache; OpenForBackup if that is refused.
+    void open_for_write(const std::string& drive_block, const std::vector<std::string>& mounted, OpenDone done);
+    void open_for_read(const std::string& drive_block, OpenDone done);
+
 private:
+    void open_fd(const std::string& block, const std::string& method,
+                 Glib::VariantContainerBase args, OpenDone done);
+
     struct Call {
         std::string path, iface, method;
         Glib::VariantContainerBase args;

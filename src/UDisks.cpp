@@ -1,7 +1,10 @@
 #include "UDisks.hpp"
 #include "Log.hpp"
 
+#include <giomm/unixfdlist.h>
 #include <glibmm/variant.h>
+
+#include <fcntl.h>
 
 #include <map>
 
@@ -192,6 +195,59 @@ void UDisks::format_drive(const model::Drive& d, const model::FormatPlan& plan,
         lg->info("format {}: {} {} partition(s) on {} ({} call(s))", plan.drive_path, d.model,
                  plan.parts.size(), plan.table, calls->size());
     run(calls, 0, std::move(begun), std::move(done));
+}
+
+void UDisks::open_for_write(const std::string& drive_block, const std::vector<std::string>& mounted,
+                            OpenDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, -1); return; }
+    auto calls = std::make_shared<std::vector<Call>>();
+    for (const auto& b : mounted)
+        calls->push_back({model::udisks_block_path(b), "org.freedesktop.UDisks2.Filesystem", "Unmount",
+                          tuple({m(VMap{})})});
+    if (auto lg = log::get(log::Area::Io)) lg->info("open {} for writing ({} unmount(s) first)", drive_block, mounted.size());
+    run(calls, 0, [](int) {}, [this, drive_block, done](std::string err, int) {
+        if (!err.empty()) { done("Couldn't unmount it first: " + err, -1); return; }
+        open_fd(drive_block, "OpenForRestore", tuple({m(VMap{})}), done);
+    });
+}
+
+void UDisks::open_for_read(const std::string& drive_block, OpenDone done) {
+    if (!m_bus) { done(m_error.empty() ? "UDisks2 is not reachable." : m_error, -1); return; }
+    open_fd(drive_block, "OpenDevice",
+            tuple({s("r"), m(VMap{{"flags", Glib::Variant<gint32>::create(O_DIRECT)}})}),
+            [this, drive_block, done](std::string err, int fd) {
+                if (err.empty()) { done("", fd); return; }
+                if (auto lg = log::get(log::Area::Io)) lg->warn("OpenDevice(r, O_DIRECT) refused ({}), using OpenForBackup", err);
+                open_fd(drive_block, "OpenForBackup", tuple({m(VMap{})}), done);
+            });
+}
+
+void UDisks::open_fd(const std::string& block, const std::string& method,
+                     Glib::VariantContainerBase args, OpenDone done) {
+    if (auto lg = log::get(log::Area::Io)) lg->info("udisks: Block.{} on {}", method, block);
+    m_bus->call(model::udisks_block_path(block), "org.freedesktop.UDisks2.Block", method, args,
+                [this, block, method, done](Glib::RefPtr<Gio::AsyncResult>& r) {
+                    try {
+                        Glib::RefPtr<Gio::UnixFDList> fds;
+                        auto reply = m_bus->call_finish(r, fds);
+                        Glib::VariantBase hv;         // (h): an index into the fd list
+                        reply.get_child(hv, 0);
+                        const gint32 h = g_variant_is_of_type(hv.gobj(), G_VARIANT_TYPE_HANDLE)
+                                             ? g_variant_get_handle(hv.gobj()) : -1;
+                        if (!fds || h < 0 || h >= fds->get_length()) {
+                            done("UDisks2 answered without a file to write to.", -1);
+                            return;
+                        }
+                        const int fd = fds->get(h);   // a dup: ours to close
+                        if (auto lg = log::get(log::Area::Io)) lg->info("udisks: {} {} -> fd {}", method, block, fd);
+                        done("", fd);
+                    } catch (const Glib::Error& e) {
+                        if (auto lg = log::get(log::Area::Io)) lg->error("udisks: {} {} failed: {}", method, block, e.what());
+                        done(human(e), -1);
+                    }
+                },
+                Glib::RefPtr<Gio::UnixFDList>{}, kName, kLongTimeout,
+                Gio::DBus::CallFlags::ALLOW_INTERACTIVE_AUTHORIZATION);
 }
 
 void UDisks::run(std::shared_ptr<std::vector<Call>> calls, std::size_t i,

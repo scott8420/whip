@@ -58,6 +58,7 @@ std::vector<Role> build_roles() {
     out.push_back({"fs.swap",  G, "Swap",                 must("#f87171")});
     out.push_back({"fs.luks",  G, "Encrypted (LUKS)",     must("#e84ca6")});
     out.push_back({"fs.lvm",   G, "LVM",                  must("#a3e635")});
+    out.push_back({"fs.iso",   G, "ISO image (a written stick)", must("#e879f9")});
     out.push_back({"fs.other", G, "Anything else",        must("#94a3b8")});
     out.push_back({"fs.free",  G, "Free space",           must("#3a3550")});
     return out;

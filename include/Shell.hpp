@@ -5,6 +5,7 @@
 #include "ColoursPage.hpp"
 #include "DrivesPage.hpp"
 #include "ProbePage.hpp"
+#include "IsoPage.hpp"
 #include "NewPartDialog.hpp"
 
 #include <gtkmm/applicationwindow.h>
@@ -82,6 +83,7 @@ private:
     void unmount_failed(const std::string& block, const std::string& error);  // category: handler: who holds it + Force
     void on_delete_part();                       // category: handler: delete the menu's partition (asks first)
     void on_new_part();                          // category: handler: a partition in the menu's free space
+    void on_write_iso(int drive);                // category: handler: the Write ISO page, this drive chosen
     void on_probe();                             // category: handler: probe USB storage + read the kernel log
     void on_probe_menu(int i, Gtk::Widget& at, double x, double y);  // category: handler
     void on_probe_copy(int i);                   // category: handler: one stick's report (-1: all) to the clipboard
@@ -136,6 +138,7 @@ private:
 
     DrivesPage  m_drives;
     ProbePage   m_probe;
+    IsoPage     m_iso;      // s005: Write ISO
     ColoursPage m_colours;
 
     // Right-click menus. Each popover is parented to m_body once and aimed

@@ -26,6 +26,8 @@ add_library(whip_model STATIC
     src/model/Probe.cpp
     # Who keeps a drive busy (what stops an unmount), from /proc.
     src/model/Busy.cpp
+    # Writing a bootable stick from an ISO: SHA-256, CHECKSUM files, the header.
+    src/model/Iso.cpp
     # What the window remembers: which drive cards are folded.
     src/model/View.cpp
     # The user's colours: the roles, the undo store, the file, the stylesheet.
@@ -83,6 +85,7 @@ add_executable(whip
     src/Shell_helpers.cpp
     src/DrivesPage.cpp
     src/ProbePage.cpp
+    src/IsoPage.cpp
     src/DiskMap.cpp
     src/ColoursPage.cpp
     src/DetailsPanel.cpp

@@ -97,6 +97,7 @@ void Shell::build_nav() {  // zone
 void Shell::build_pages() {  // zone
     m_stack.add(m_drives, "drives", "Drives");
     m_stack.add(m_probe, "probe", "USB probe");
+    m_stack.add(m_iso, "iso", "Write ISO");
     m_stack.add(m_colours, "colours", "Colours");
 
     m_drives.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_drives_menu));
@@ -105,6 +106,7 @@ void Shell::build_pages() {  // zone
     m_probe.signal_probe().connect(sigc::mem_fun(*this, &Shell::on_probe));
     m_probe.signal_copy_all().connect([this] { on_probe_copy(-1); });
     m_probe.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_probe_menu));
+    m_iso.signal_done().connect(sigc::mem_fun(*this, &Shell::queue_read_drives));
     m_colours.signal_pick().connect(sigc::mem_fun(*this, &Shell::on_colour_pick));
     m_colours.signal_menu().connect(sigc::mem_fun(*this, &Shell::on_colour_menu));
     m_colours.signal_reset_all().connect(sigc::mem_fun(*this, &Shell::on_colours_reset_all));

@@ -60,6 +60,7 @@ void Shell::read_drives() {  // helper
                 lg->info("  {} -> hidden: {}", d.dev.path, why);
         }
     }
+    m_iso.set_drives(drives, m_drives.show_loops());
     m_drives.show(std::move(drives), error);
     // A format changes what is on a stick, not its USB facts: tell the probe.
     if (m_page == "probe") on_probe();

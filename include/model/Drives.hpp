@@ -64,6 +64,8 @@ struct Drive {
 // lsblk's JSON -> drives. Tolerates both spellings lsblk has used over the
 // years (numbers or strings for sizes, true/false or "0"/"1" for flags).
 // On a parse failure returns {} and, if `error` is given, says why.
+// Bytes that aren't UTF-8 become U+FFFD (lsblk passes labels through raw).
+std::string clean_utf8(std::string_view in);
 std::vector<Drive> parse_lsblk(std::string_view json, std::string* error = nullptr);
 
 // Whether the drive map shows it: disks and optical drives with a size,
@@ -108,7 +110,7 @@ const Volume* innermost(const Volume* v);
 // The first mount point at or below v; "" when nothing is mounted.
 std::string mount_point(const Volume& v);
 // The drive-map colour key for a volume: "ext4", "btrfs", "xfs", "vfat",
-// "ntfs", "exfat", "f2fs", "apfs", "swap", "luks", "lvm", "other". (Free space is "free".)
+// "ntfs", "exfat", "f2fs", "apfs", "swap", "luks", "lvm", "iso", "other". (Free space is "free".)
 std::string colour_key(const Volume& v);
 
 }  // namespace whip::model

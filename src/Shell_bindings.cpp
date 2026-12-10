@@ -31,6 +31,7 @@ void Shell::bind_actions() {  // bindings
         });
     m_part_actions->add_action("open", sigc::mem_fun(*this, &Shell::on_part_open));
     m_part_actions->add_action("format", [this] { on_format(m_menu_target.drive); });
+    m_part_actions->add_action("iso", [this] { on_write_iso(m_menu_target.drive); });
     m_part_actions->add_action("mount", sigc::mem_fun(*this, &Shell::on_mount));
     m_part_actions->add_action("delete", sigc::mem_fun(*this, &Shell::on_delete_part));
     m_part_actions->add_action("new", sigc::mem_fun(*this, &Shell::on_new_part));

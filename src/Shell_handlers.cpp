@@ -127,6 +127,7 @@ void Shell::on_drives_menu(DrivesPage::Target t, Gtk::Widget& at, double x, doub
     if (model::refuse(*d, m_drives.show_loops()).empty()) {
         auto fmt = Gio::Menu::create();
         fmt->append("Format or split drive\u2026", "part.format");
+        if (!s) fmt->append("Write an ISO to this drive\u2026", "part.iso");
         m_part_model->append_section(fmt);
     }
     if (m_part_model->get_n_items() == 0) {
@@ -178,6 +179,15 @@ void Shell::on_drives_action(const std::string& a, DrivesPage::Target t) {  // h
     else if (a == "force-unmount") on_unmount(true);
     else if (a == "delete")    on_delete_part();
     else if (a == "new")       on_new_part();
+    else if (a == "iso")       on_write_iso(t.drive);
+}
+
+// s005: the Write ISO page with this drive chosen.
+void Shell::on_write_iso(int drive) {  // handler
+    const model::Drive* d = m_drives.drive(drive);
+    if (!d) return;
+    m_iso.preselect(d->dev.path);
+    on_nav("iso");
 }
 
 // ── one partition at a time (s004) ─────────────────────────────────────────

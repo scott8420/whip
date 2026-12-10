@@ -82,9 +82,37 @@ std::vector<const Volume*> Drive::partitions() const {
     return out;
 }
 
+// s005: lsblk passes a filesystem's label / UUID bytes through as they are.
+// An image with junk there (or a damaged stick) gives bytes that aren't
+// UTF-8, and the JSON parser then refuses the WHOLE reading -- every drive
+// gone because of one label. Each bad byte becomes U+FFFD instead.
+std::string clean_utf8(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    std::size_t i = 0;
+    while (i < in.size()) {
+        const auto c = static_cast<unsigned char>(in[i]);
+        std::size_t len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
+        bool ok = len > 0 && i + len <= in.size();
+        for (std::size_t k = 1; ok && k < len; ++k) ok = (static_cast<unsigned char>(in[i + k]) & 0xC0) == 0x80;
+        if (ok && len == 2) ok = c >= 0xC2;                                     // no overlong
+        if (ok && len == 3) {
+            const auto c1 = static_cast<unsigned char>(in[i + 1]);
+            ok = !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0);       // overlong, surrogates
+        }
+        if (ok && len == 4) {
+            const auto c1 = static_cast<unsigned char>(in[i + 1]);
+            ok = c <= 0xF4 && !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90);
+        }
+        if (ok) { out.append(in.substr(i, len)); i += len; }
+        else    { out += "\xEF\xBF\xBD"; ++i; }
+    }
+    return out;
+}
+
 std::vector<Drive> parse_lsblk(std::string_view text, std::string* error) {
     std::vector<Drive> out;
-    json root = json::parse(text, nullptr, false);
+    json root = json::parse(clean_utf8(text), nullptr, false);
     if (root.is_discarded()) {
         if (error) *error = "lsblk's output is not JSON";
         return {};
@@ -217,6 +245,7 @@ std::string colour_key(const Volume& v) {
     if (f == "swap")  return "swap";
     if (f == "crypto_LUKS") return "luks";
     if (f == "LVM2_member") return "lvm";
+    if (f == "iso9660" || f == "udf") return "iso";   // s005: a written ISO
     return "other";
 }
 
